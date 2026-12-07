@@ -1,1 +1,1 @@
-Completed modelling dataset preparation, FUM alignment, historical feature regeneration and ground truth generation for both 3-month and 6-month prediction horizons. Dataset integrity, churn labels, account population and temporal leakage validations have been performed successfully. Baseline temporal split has been generated and validated.
+Started analysing the baseline and candidate model development approach, including the time-based cross-validation strategy for the six-month prediction horizon.
