@@ -1,1 +1,1 @@
-Started analysing the baseline and candidate model development approach, including the time-based cross-validation strategy for the six-month prediction horizon.
+Completed ground truth generation, dataset validation and temporal splitting on Friday. Today, I’ll focus on cross-validation strategy and baseline model development.
