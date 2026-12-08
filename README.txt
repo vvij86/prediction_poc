@@ -1,9 +1,8 @@
-from ml_mscs_mrt_baseline_model import (
-    BaselineModelConfig,
-    train_preliminary_baseline_logistic_regression
+config = BaselineModelConfig()
+
+result = train_preliminary_baseline_logistic_regression(
+    spark=spark,
+    config=config
 )
 
-import inspect
-
-print(inspect.signature(BaselineModelConfig))
-print(BaselineModelConfig())
+display(result)
