@@ -1,31 +1,12 @@
-%sql
-SELECT
-    as_of_date,
+Follow ".github/copilot-instructions.md".
 
-    COUNT_IF(
-        NOT (
-            current_account_fum_amount
-            <=> total_investment_value_asof
-        )
-    ) AS exact_mismatches,
+The revised 28 historical snapshots have been generated successfully with HISTORICAL_SOURCE_START_DATE = 2023-04-01.
 
-    COUNT_IF(
-        NOT (
-            ROUND(current_account_fum_amount, 2)
-            <=> ROUND(total_investment_value_asof, 2)
-        )
-    ) AS rounded_mismatches,
+Identify the exact contribution feature columns that require 24-month historical coverage.
 
-    COUNT_IF(
-        current_account_fum_amount IS NULL
-        AND total_investment_value_asof IS NOT NULL
-    ) AS fum_null_only,
+Provide one concise Databricks SQL query to validate their expected NULL handling for snapshots from April 2024 to February 2025, considering account tenure and historical observability.
 
-    COUNT_IF(
-        current_account_fum_amount IS NOT NULL
-        AND total_investment_value_asof IS NULL
-    ) AS investment_null_only
+Target table:
+mer_wealth_dev.mer_wealth_mra_mlops.member_retention_features_snapshot_start_apr2024
 
-FROM mer_wealth_dev.mer_wealth_mra_mlops.member_retention_features_snapshot_start_apr2024
-GROUP BY as_of_date
-ORDER BY as_of_date;
+Do not modify any code or data. Validation query only.
