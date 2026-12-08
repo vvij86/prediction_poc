@@ -1,43 +1,17 @@
-from ml_mscs_mrt_target_labels import run_target_label_pipeline
-
-SCHEMA = "mer_wealth_dev.mer_wealth_mra_mlops"
-
-FEATURE_TABLE = (
-    f"{SCHEMA}.member_retention_features_snapshot_start_apr2024"
-)
-
-TARGET_TABLE = (
-    f"{SCHEMA}.member_retention_ground_truth_6month_apr2024"
-)
-
-snapshot_dates = [
-    str(row.as_of_date)
-    for row in spark.sql(f"""
-        SELECT DISTINCT as_of_date
-        FROM {FEATURE_TABLE}
-        WHERE as_of_date BETWEEN '2024-04-30'
-                             AND '2025-10-31'
-        ORDER BY as_of_date
-    """).collect()
-]
-
-assert len(snapshot_dates) == 19
-assert not spark.catalog.tableExists(TARGET_TABLE)
-
-for i, as_of_date in enumerate(snapshot_dates, start=1):
-
-    print(f"Processing {i}/19: {as_of_date}")
-
-    run_target_label_pipeline(
-        spark=spark,
-        as_of_date=as_of_date,
-        outcome_horizon_mode="calendar_months",
-        outcome_horizon_value=6,
-        persist_output=True,
-        target_table_name=TARGET_TABLE,
-        feature_table_name=FEATURE_TABLE
-    )
-
-    print(f"Completed: {as_of_date}")
-
-print("All 19 ground truth snapshots completed.")
+%sql
+SELECT
+    COUNT(*) AS total_records,
+    COUNT(DISTINCT as_of_date) AS total_snapshots,
+    MIN(as_of_date) AS first_snapshot,
+    MAX(as_of_date) AS last_snapshot,
+    COUNT_IF(target_churn = 1) AS churn_records,
+    COUNT_IF(target_churn = 0) AS non_churn_records,
+    ROUND(100.0 * COUNT_IF(target_churn = 1)
+        / COUNT(*), 2) AS churn_pct,
+    COUNT_IF(
+        target_churn IS NULL
+        OR target_churn NOT IN (0, 1)
+    ) AS invalid_labels,
+    COUNT(*) - COUNT(DISTINCT account_id, as_of_date)
+        AS duplicate_keys
+FROM mer_wealth_dev.mer_wealth_mra_mlops.member_retention_ground_truth_6month_snapshot_start_apr2024;
