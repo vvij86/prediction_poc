@@ -1,1 +1,1 @@
-
+It took around 27 minutes on the Databricks ML Runtime cluster, including training, validation and MLflow logging. We followed a 70:15:15 temporal split (Train: 4M, Validation: 878K, Test: 842K records). For the initial baseline model, I used only training and validation data, keeping the test dataset reserved for final evaluation.
