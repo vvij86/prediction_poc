@@ -1,19 +1,31 @@
-from ml_mscs_mrt_decision_tree_model import (
-    DecisionTreeModelConfig,
-    train_preliminary_decision_tree
+dt_result = train_preliminary_decision_tree(
+    spark,
+    config=dt_config
 )
 
-from ml_mscs_mrt_baseline_model import (
-    build_model_comparison_dataframe,
-    get_experiment_summary_dataframe
+print(dt_result)
+
+
+========
+
+results_table = (
+    "mer_wealth_dev.mer_wealth_mra_mlops."
+    "member_retention_model_evaluation_results"
 )
 
-dt_config = DecisionTreeModelConfig(
-    random_seed=42,
-    max_depth=8,
-    max_bins=64,
-    min_instances_per_node=100,
-    min_info_gain=0.0
+summary_df = get_experiment_summary_dataframe(
+    spark,
+    run_id=dt_result["run_id"],
+    results_table=results_table
 )
 
-print(dt_config)
+display(summary_df)
+
+
+============
+comparison_df = build_model_comparison_dataframe(
+    spark,
+    results_table=results_table
+)
+
+display(comparison_df)
