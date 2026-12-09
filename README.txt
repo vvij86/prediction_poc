@@ -1,20 +1,8 @@
-from pyspark.ml.linalg import Vectors
-from xgboost.spark import SparkXGBClassifier
+xgb_config.num_workers = 2
 
-sample_df = spark.createDataFrame(
-    [(float(i % 2), Vectors.dense(
-        float(i), float(i % 5)
-    )) for i in range(1000)],
-    ["label", "features"]
-).repartition(2)
-
-smoke_model = SparkXGBClassifier(
-    num_workers=2,
-    n_estimators=2,
-    max_depth=2,
-    device="cpu"
+xgb_result = train_preliminary_xgboost(
+    spark=spark,
+    config=xgb_config
 )
 
-smoke_model.fit(sample_df)
-
-print("Distributed XGBoost training check PASSED")
+print(xgb_result)
