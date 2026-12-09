@@ -1,23 +1,40 @@
-Generate a read-only Databricks SQL query using the existing table:
+Perform classification threshold analysis using the latest successful Logistic Regression model saved in MLflow.
+
+Retrieve the exact MLflow run ID and model artifact information from:
 
 mer_wealth_dev.mer_wealth_mra_mlops.member_retention_model_evaluation_results
 
-Inspect the actual table schema and generate a consolidated model comparison report.
+Reuse the fitted preprocessing and trained model pipeline without retraining.
 
-Display evaluation criteria as rows and the following models as columns:
+Use the existing April 2024 ground truth and temporal split assignment tables.
 
-- Logistic Regression
-- Decision Tree
-- Random Forest
-- XGBoost
-- LightGBM
+Evaluate only VALIDATION records.
 
-Include dataset volumes, snapshot counts, split ratios, available features, included features count, excluded features count, training time in minutes, validation time in minutes, total execution time in minutes, all model performance metrics, hyperparameter tuning status and MLflow run ID.
+Generate predictions once and evaluate the following classification thresholds:
 
-Round numerical values to two decimal places where appropriate. Display percentage metrics in percentage format.
+0.4, 0.5, 0.6, 0.7, 0.8 and 0.9.
 
-Select the latest successful experiment for each model and include its run ID. Flag differences in datasets or feature configurations.
+Display a comparison table containing:
 
-Display models that have not yet been trained as Not Run.
+- Classification threshold
+- Accuracy
+- Precision
+- Recall
+- F1 score
+- True positives
+- True negatives
+- False positives
+- False negatives
+- False positive rate
+- Predicted churn account count
+- Predicted churn percentage
 
-Do not modify any tables or retrain any model. Provide the SQL query only.
+Use distributed Spark processing.
+
+Keep the TEST dataset untouched.
+
+Ensure the 0.5 threshold results reconcile with the latest successful Logistic Regression experiment.
+
+Do not retrain the model, modify existing modules or update persistent tables.
+
+Provide executable Python notebook code only.
