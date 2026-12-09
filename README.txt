@@ -1,31 +1,9 @@
-dt_result = train_preliminary_decision_tree(
-    spark,
-    config=dt_config
-)
+Update the existing consolidated model comparison SQL query to include True Positives, True Negatives, False Positives, False Negatives and False Negative Rate.
 
-print(dt_result)
+Calculate False Negative Rate as FN / (FN + TP) and display it as a percentage.
 
+Reuse the existing persisted evaluation results. Inspect the actual table schema for the relevant column names.
 
-========
+Preserve all existing evaluation criteria and the five model comparison columns.
 
-results_table = (
-    "mer_wealth_dev.mer_wealth_mra_mlops."
-    "member_retention_model_evaluation_results"
-)
-
-summary_df = get_experiment_summary_dataframe(
-    spark,
-    run_id=dt_result["run_id"],
-    results_table=results_table
-)
-
-display(summary_df)
-
-
-============
-comparison_df = build_model_comparison_dataframe(
-    spark,
-    results_table=results_table
-)
-
-display(comparison_df)
+Do not modify any persistent tables or retrain any models. Provide the updated SQL query only.
