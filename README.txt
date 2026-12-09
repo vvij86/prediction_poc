@@ -1,10 +1,10 @@
-import xgboost
-import pyspark
+import inspect
+import ml_mscs_mrt_xgboost_model as xgb_model
 
-print("XGBoost version:", xgboost.__version__)
-print("PySpark version:", pyspark.__version__)
-print("Spark version:", spark.version)
+print(xgb_model.__file__)
 
-from xgboost.spark import SparkXGBClassifier
-
-print("SparkXGBClassifier imported successfully")
+for name, obj in inspect.getmembers(xgb_model):
+    if obj.__module__ == xgb_model.__name__:
+        if not name.startswith("_"):
+            if inspect.isfunction(obj) or inspect.isclass(obj):
+                print(name, inspect.signature(obj))
