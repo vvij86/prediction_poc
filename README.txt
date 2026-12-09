@@ -1,1 +1,1 @@
-Completed the initial Logistic Regression baseline model training and captured the metrics in MLflow. Next, I’ll evaluate the results, explore improvement opportunities and try additional models such as Random Forest and XGBoost to compare their performance.
+
