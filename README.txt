@@ -1,4 +1,18 @@
-import importlib
-import ml_mscs_mrt_random_forest_model as rf_model
+summary_df = get_experiment_summary_dataframe(
+    spark=spark,
+    run_id=rf_result["run_id"],
+    results_table=rf_config.evaluation_results_table
+)
 
-importlib.reload(rf_model)
+display(summary_df)
+
+
+
+======
+
+comparison_df = build_model_comparison_dataframe(
+    spark=spark,
+    results_table=rf_config.evaluation_results_table
+)
+
+display(comparison_df)
