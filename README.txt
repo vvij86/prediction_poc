@@ -1,1 +1,1 @@
-
+XGBoost training is failing even after clearing the cache and retrying, likely due to insufficient worker memory. Can we upgrade the ML cluster worker from m5d.large (8 GB RAM) to r5.xlarge (32 GB RAM) to support the full training dataset of 4 million records?
