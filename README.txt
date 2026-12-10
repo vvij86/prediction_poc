@@ -1,8 +1,3 @@
-assert smoke_result["smoke_test_passed"] is True
-
-tuning_result = run_focused_xgboost_tuning(
-    spark,
-    tuning_config
+display(
+    tuning_result["recommendation"]["recommended"]
 )
-
-print(tuning_result["parent_run_id"])
