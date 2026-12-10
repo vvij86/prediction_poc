@@ -1,17 +1,14 @@
-Investigate the XGBoost distributed training failure with ExecutorLostFailure, exit code 137, SIGKILL and failed barrier ResultStage.
+Do not apply sparse optimization yet because genuine zero values are meaningful in our contribution, rollover and behavioural features.
 
-Check whether this is caused by executor memory pressure, data partitioning, dense feature vector conversion or insufficient worker resources.
+Check whether we can resolve the memory issue by:
 
-Current training configuration:
+- Releasing cached datasets created by the failed run.
+- Avoiding unnecessary dense vector conversion and caching.
+- Increasing worker capacity if supported by the existing cluster.
+- Using memory-efficient XGBoost settings while preserving zero-value semantics.
 
-- 4,025,872 training records
-- 521 transformed feature dimensions
-- 2 XGBoost workers
-- 100 estimators
-- Maximum depth 6
+Keep num_workers=2 for now.
 
-Check available cluster resources and executor logs where accessible. Recommend the minimum changes required to train successfully on the existing cluster.
+Preserve the full training dataset, existing feature selection, temporal splits and evaluation methodology.
 
-Preserve the existing datasets, feature selection, temporal splits and evaluation methodology.
-
-Do not modify code, change cluster configuration or restart training yet. Provide the diagnosis and recommended fix only.
+Recommend the minimum safe changes. Do not modify code or restart training yet.
