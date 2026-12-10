@@ -1,18 +1,29 @@
-summary_df = get_experiment_summary_dataframe(
-    spark=spark,
-    run_id=rf_result["run_id"],
-    results_table=rf_config.evaluation_results_table
+from ml_mscs_mrt_xgboost_model import (
+    XGBoostModelConfig,
+    train_preliminary_xgboost
 )
 
-display(summary_df)
-
-
-
-======
-
-comparison_df = build_model_comparison_dataframe(
-    spark=spark,
-    results_table=rf_config.evaluation_results_table
+xgb_config = XGBoostModelConfig(
+    n_estimators=100,
+    max_depth=6,
+    learning_rate=0.1,
+    subsample=0.8,
+    colsample_bytree=0.8,
+    tree_method="hist",
+    random_state=42,
+    classification_threshold=0.5,
+    num_workers=2
 )
 
-display(comparison_df)
+print(xgb_config)
+
+
+========
+
+
+xgb_result = train_preliminary_xgboost(
+    spark=spark,
+    config=xgb_config
+)
+
+print(xgb_result)
