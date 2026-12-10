@@ -1,1 +1,4 @@
-Apply the suggested one-line fix in the XGBoost module. Remove objective from estimator_kwargs in _build_xgboost_pipeline. Keep all other configurations and logic unchanged. Do not execute training automatically.
+import importlib
+import ml_mscs_mrt_xgboost_model as xgb_model
+
+importlib.reload(xgb_model)
