@@ -1,1 +1,47 @@
-No, this is not specific to test data. The one-year difference occurs because memberAgeAtJoin provides age in completed years without the actual birth date. When deriving age for historical snapshots, we cannot determine whether the member's birthday has already occurred in that year. Hence, a one-year difference is expected in some cases, even in production data.
+from ml_mscs_mrt_random_forest_model import (
+    RandomForestModelConfig,
+    train_preliminary_random_forest
+)
+
+from ml_mscs_mrt_baseline_model import (
+    get_experiment_summary_dataframe,
+    build_model_comparison_dataframe
+)
+
+rf_config = RandomForestModelConfig()
+
+print(rf_config)
+
+
+=========
+
+rf_result = train_preliminary_random_forest(
+    spark=spark,
+    config=rf_config
+)
+
+print(rf_result)
+
+
+========
+
+summary_df = get_experiment_summary_dataframe(
+    spark=spark,
+    run_id=rf_result["run_id"],
+    results_table=rf_config.evaluation_results_table
+)
+
+display(summary_df)
+
+
+=======
+comparison_df = build_model_comparison_dataframe(
+    spark=spark,
+    results_table=rf_config.evaluation_results_table
+)
+
+display(comparison_df)
+
+
+===========
+
