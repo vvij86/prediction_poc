@@ -1,14 +1,26 @@
-Do not apply sparse optimization yet because genuine zero values are meaningful in our contribution, rollover and behavioural features.
+DECLARE @Today DATE = CAST(GETDATE() AS DATE);
+DECLARE @SnapshotDate DATE = '2024-04-30';
 
-Check whether we can resolve the memory issue by:
+SELECT
+    COUNT(*) AS total_records,
 
-- Releasing cached datasets created by the failed run.
-- Avoiding unnecessary dense vector conversion and caching.
-- Increasing worker capacity if supported by the existing cluster.
-- Using memory-efficient XGBoost settings while preserving zero-value semantics.
+    SUM(CASE WHEN currentAge IS NULL
+        THEN 1 ELSE 0 END) AS null_age_count,
 
-Keep num_workers=2 for now.
+    SUM(CASE WHEN currentAge =
+        DATEDIFF(YEAR, dateOfBirth, @Today)
+        - CASE WHEN DATEADD(YEAR,
+            DATEDIFF(YEAR, dateOfBirth, @Today),
+            dateOfBirth) > @Today
+          THEN 1 ELSE 0 END
+        THEN 1 ELSE 0 END) AS current_age_matches,
 
-Preserve the full training dataset, existing feature selection, temporal splits and evaluation methodology.
+    SUM(CASE WHEN currentAge =
+        DATEDIFF(YEAR, dateOfBirth, @SnapshotDate)
+        - CASE WHEN DATEADD(YEAR,
+            DATEDIFF(YEAR, dateOfBirth, @SnapshotDate),
+            dateOfBirth) > @SnapshotDate
+          THEN 1 ELSE 0 END
+        THEN 1 ELSE 0 END) AS historical_age_matches
 
-Recommend the minimum safe changes. Do not modify code or restart training yet.
+FROM edgeSource.accountSummary;
