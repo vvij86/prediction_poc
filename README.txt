@@ -1,1 +1,1 @@
-
+No, this is not specific to test data. The one-year difference occurs because memberAgeAtJoin provides age in completed years without the actual birth date. When deriving age for historical snapshots, we cannot determine whether the member's birthday has already occurred in that year. Hence, a one-year difference is expected in some cases, even in production data.
