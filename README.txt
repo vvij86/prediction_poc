@@ -1,24 +1,12 @@
-Follow ".github/copilot-instructions.md".
+cfg = ScoringConfig(
+    mlflow_experiment_name=None,
+    explicit_mlflow_run_id="c8ffff15b62a42f18136e20f402de2ff",
+    explicit_pipeline_model_uri="runs:/c8ffff15b62a42f18136e20f402de2ff/pipeline_model",
+    selected_model_version="prelim_recall_focus_deeper_ensemble_v1",
+    sample_size=1000,
+    shap_enabled_for_sample=True,
+    shap_enabled_for_full_population=False,
+)
 
-Review the current active Member Retention Analytics ML implementation, including SQL scripts, Python scripts and Databricks notebooks.
-
-Identify all original source tables and columns used in ML processing, including dataset preparation, feature engineering, ground truth generation, training and scoring.
-
-Generate a consolidated CSV with the following columns:
-
-- Source Schema
-- Source Table
-- Source Column
-- Potential PII (Yes / No / Requires Review)
-
-Include columns used for joins, filters and intermediate processing, even if they are not directly used as model inputs.
-
-Exclude unused columns, deprecated code and duplicate entries.
-
-List only original source columns, not derived ML features.
-
-PII classification is preliminary and will be validated with Saurabh's team.
-
-Perform static code analysis only. Do not execute the pipeline or modify existing code.
-
-Save the report as "ML_Source_Fields_PII_Assessment.csv".
+runtime = scoring._collect_runtime_compatibility(spark)
+print(runtime)
