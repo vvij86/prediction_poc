@@ -1,17 +1,9 @@
-We have completed full-volume XGBoost hyperparameter tuning and selected recall_focus_deeper_ensemble as our preliminary model for ML scoring.
+Identify all .py module files that were directly modified by Genie in Databricks during our preliminary model training, runtime error fixes and XGBoost hyperparameter tuning activities.
 
-Use the successful full-volume tuning experiment, not the smoke test.
+I need to copy the latest complete Python module code back to my local VS Code repository before implementing ML scoring.
 
-Please identify and confirm:
+Provide only the modified .py file names, workspace paths and a short summary of the applied changes.
 
-- Selected candidate's MLflow run ID.
-- Saved model artifact URI.
-- Availability of the complete fitted preprocessing and classification pipeline.
-- Exact ground truth and temporal split table names used during training.
-- Availability of the 842,259 reserved TEST records for independent evaluation and scoring.
-- Availability of accountID, fundID, membernumber, fundjoindate, as_of_date and current_account_fum_amount for ML output mapping.
-- Supported approach for account-level SHAP contributions to derive primary and additional churn drivers.
+Exclude notebooks and changes that were only suggested but not applied.
 
-Do not retrain any model, execute scoring, modify code or create tables yet.
-
-Provide findings and the recommended model-loading approach.
+Do not modify any files or execute anything.
