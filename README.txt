@@ -1,20 +1,18 @@
-Provide the exact updated Databricks Python notebook execution cells for the existing ML_Model_Scoring notebook.
+Proceed with a notebook-scoped dependency fix only.
 
-Provide individual Python code blocks with cell numbers, not notebook JSON.
+Restore the compatible Databricks SDK version 0.67.0 for our DBR 18 LTS ML runtime.
 
-Reuse the previously successful scoring configuration, including exact training table names, explicit MLflow lineage, classification threshold 0.50 and deferred normalized dimension FK checks.
+Check whether the changed pydantic, protobuf and typing_extensions versions introduce additional compatibility issues with MLflow, XGBoost and the existing fitted pipeline.
 
-Enable behavioural_drivers_only=True and full-population SHAP.
+Restore only necessary dependencies to their runtime-compatible versions.
 
-Include:
-1. Module import and reload.
-2. Updated scoring configuration.
-3. Lightweight 1000-account VALIDATION smoke test.
-4. Smoke test result display.
-5. Full-population scoring and SHAP execution.
-6. Full output summary.
-7. Risk band and primary churn driver distribution.
-8. Display 100 full output records.
+Do not uninstall or modify shared cluster libraries.
+Do not restart the shared cluster.
+Do not modify ml_mscs_mrt_model_scoring.py.
+Do not change model or scoring configuration.
 
-Do not modify any files or execute jobs.
-Do not retrain, tune or repeat separate TEST evaluation.
+Provide the exact notebook cells for dependency correction, Python restart and a lightweight import compatibility check.
+
+After successful compatibility checks, I will rerun Cells 10–12.
+
+Do not execute full-population scoring.
