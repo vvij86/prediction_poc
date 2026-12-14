@@ -1,1 +1,1 @@
-FROM mer_wealth_dev.mer_wealth_landing_edge.mscs_mrt_account_summary a
+
