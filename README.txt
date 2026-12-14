@@ -14,3 +14,4 @@ Completed account-level explainability using SHAP. Working on global model expla
 =======
 
 
+Received the AccountEngagementWeb patch table with approximately 100K records. Reviewing and refining behavioural features using the business-provided jobTypeDescription filters. Feature validation and business sign-off are pending.
