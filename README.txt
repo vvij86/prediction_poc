@@ -1,1 +1,1 @@
-Hi Sai, instead of 30, 60 and 90 days, I propose using 1, 2 and 3 calendar months as outcome windows. Fixed-day windows may end in the middle of a month, whereas calendar-month windows always align with month-end. This would be more consistent with our monthly snapshots and Power BI scoring. Please let me know if you're okay with this approach.
+
