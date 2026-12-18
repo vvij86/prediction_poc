@@ -1,26 +1,18 @@
-Read ".github/copilot-instructions.md" and review the existing multi-horizon ground truth implementation.
+Proceed with the proposed implementation, following ".github/copilot-instructions.md".
 
-Business stakeholders are unavailable during the Christmas shutdown. Our target is to complete ML development by 28 December 2026 using available data and confirmed business rules.
+Implement the following:
 
-Current findings:
+- Add the explicit "provisional_development=False" parameter.
+- Allow provisional mode only for a single non-QA snapshot with "persist_output=False".
+- Preserve all existing verification and QA publication gates for normal execution.
+- Keep unverified confirmations as False and clearly record provisional status.
+- Preserve all existing churn rules, including the recently implemented Release Authority exclusion.
+- Correct the stale documentation in README.md.
 
-- Release Authority rollover exclusion has been implemented and validated using seven synthetic test cases.
-- Existing account exit logic is preserved due to a documented edge case.
-- Updated target label Python file has been synced from Databricks to VS Code.
-- Both outcome source tables contain records through April 2026 and beyond, but formal completeness confirmation is pending.
-- December 2025 and January 2026 snapshots were not used in the recorded previous model experiments. Historical outcome-window overlap exists and must be documented.
-- The features_v2 dataset is already generated. Do not regenerate features.
+Important correction: For the smoke test snapshot 2025-11-30, the correct 1m, 2m and 3m outcome end dates are 2025-12-31, 2026-01-31 and 2026-02-28 respectively. The overall required source coverage date is 2026-04-30. Verify that the implementation calculates these dates correctly.
 
-Requirements:
+Provide the exact runnable Databricks smoke-test cell and aggregate validation checks, including source-to-output row reconciliation, null account IDs, duplicate accounts, invalid labels and monotonic target consistency.
 
-1. Review the existing verification gates.
-2. Propose a controlled provisional development mode that records outstanding confirmations without falsely marking them as verified.
-3. Keep the final validated production and QA publication gates intact.
-4. Provide the exact Databricks code for a non-persistent smoke test using snapshot date 2025-11-30.
-5. Provide aggregate validation results for all three target horizons.
-6. Preserve all existing six-month datasets and models.
-7. Do not modify existing churn rules or introduce new assumptions.
-8. Do not install local dependencies or perform unnecessary terminal operations.
-9. Make only minimum necessary changes.
+Do not regenerate features, modify existing six-month datasets, execute full ground truth generation or train models.
 
-First explain the proposed changes. Do not execute full ground truth generation or model training.
+Do not install local dependencies or perform unnecessary terminal operations. Make minimal necessary code changes and summarize the modified files.
