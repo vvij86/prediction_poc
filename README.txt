@@ -1,1 +1,5 @@
-Follow .github/copilot-instructions.md. Review the current ground truth implementation and provide the exact churn classification conditions, source tables, joins, filters, inclusions and exclusions. Provide a standalone read-only Databricks SQL query that independently calculates the three churn targets from the original outcome sources and features_v2 population for configurable QA snapshot dates. Include label reconciliation against the generated QA table. Do not modify code or execute pipelines. Use synthetic examples only.
+SELECT COLUMN_NAME, DATA_TYPE
+FROM INFORMATION_SCHEMA.COLUMNS
+WHERE TABLE_SCHEMA = 'edgeSource'
+  AND TABLE_NAME = 'accountInvestments'
+ORDER BY ORDINAL_POSITION;
