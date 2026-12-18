@@ -1,12 +1,15 @@
-Before accepting the changes, verify one additional
-scenario:
+Retain the explicit Release Authority exclusion
+in the rollover churn event logic.
 
-AccountSummary has an exit recorded, but the account
-closure was solely caused by a full Release Authority
-payment, with no independent qualifying churn event.
+Revert only the newly added Release Authority
+condition in the AccountSummary exit exclusion logic
+to preserve the existing business behaviour.
 
-Would the new logic incorrectly classify this as churn?
+Document the identified ambiguous closure scenario
+as a known edge case requiring business clarification.
 
-Check whether the available source columns can
-distinguish this from an independent genuine exit.
-Report findings without making further code changes.
+Do not introduce balance-based heuristics or change
+any other business rules.
+
+Do not bypass verification gates or generate datasets.
+Make minimal changes only.
