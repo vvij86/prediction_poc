@@ -1,31 +1,21 @@
-Review the existing churn event identification logic in
-ml_mscs_mrt_target_labels.py, including the new
-multi-horizon ground truth implementation.
+You can add the following comment to ADO Bug #3085738 and assign it back to QA.
 
-Business has confirmed that Release Authority payments
-must not be treated as churn events.
+Root Cause:
 
-I have validated the source table
-mer_wealth_dev.mer_wealth_landing_edge.mscs_mrt_account_rollover_payment.
+* The `accountEngagementWeb` table is empty due to the lack of matching member records in the source table `mercerdm.pin.requestsAll` in lower environments.
 
-The exact paymentDescription value is 'Release Authority'
-with 16,536 records.
+* Scheduled data refresh jobs do not run regularly in DEV/UAT, and manually loaded data may be overwritten by subsequent refreshes.
 
-Requirements:
-1. Verify whether this value is already implicitly
-   excluded by the existing qualifying payment filters.
-2. If not, implement an explicit case-insensitive,
-   whitespace-trimmed exclusion for 'Release Authority'.
-3. Ensure the exclusion applies to all three outcome
-   horizons (1m, 2m and 3m).
-4. Exclude only the disqualified event, not the entire
-   account if another legitimate churn event exists.
-5. Preserve all other existing churn rules, including
-   approved ATO exceptions and internal transfer exclusions.
-6. Do not exclude other payment descriptions using
-   broad LIKE filters.
-7. Do not bypass verification gates.
-8. Do not regenerate features or execute ground truth
-   generation.
-9. Make only the minimum necessary code changes and
-   explain the changes made.
+Workaround and Current Status:
+
+* Jasna provided approximately 100,000 sample records, which were loaded into a temporary table in DEV.
+
+* This data is currently being used for ML feature development, and feature dataset generation has been completed successfully.
+
+* A separate ADO task has been created to load the required data in UAT.
+
+* The manually loaded sample data may not align with the MercerEdge UAT source data.
+
+Assigning the bug back to QA for review and validation.
+
+Note: This is a workaround, not a permanent source data fix.
