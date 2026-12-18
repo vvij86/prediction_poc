@@ -1,19 +1,12 @@
-Add an explicit Release Authority exclusion as a
-defensive safeguard in the existing churn event logic.
+Before accepting the changes, verify one additional
+scenario:
 
-Use case-insensitive, whitespace-trimmed matching
-on paymentDescription.
+AccountSummary has an exit recorded, but the account
+closure was solely caused by a full Release Authority
+payment, with no independent qualifying churn event.
 
-Ensure this payment cannot qualify as churn or
-suppress another legitimate churn event.
+Would the new logic incorrectly classify this as churn?
 
-Preserve all existing business rules and approved
-ATO exceptions (inlb/tvol).
-
-Apply consistently across all three outcome horizons.
-
-Provide a focused validation for the exclusion.
-Do not bypass verification gates, regenerate features,
-or execute full ground truth generation.
-
-Make minimal code changes only.
+Check whether the available source columns can
+distinguish this from an independent genuine exit.
+Report findings without making further code changes.
