@@ -1,14 +1,20 @@
-Address only findings 2 and 3 from your latest code review.
+%sql
+SELECT
+    as_of_date,
+    COUNT(*) AS total_records,
+    COUNT(DISTINCT account_id) AS distinct_accounts,
+    COUNT(*) - COUNT(DISTINCT account_id)
+        AS duplicate_or_null_keys,
 
-1. Restore the pre-existing exclude_from_model_development control for protected tables. Ensure the new DEV ground truth table remains usable for authorized DEV development.
-2. Check existing destination account_id/as_of_date keys for duplicates before MERGE persistence. Fail with a clear error if duplicates exist. Do not automatically delete existing records.
+    SUM(target_churn_1m) AS churn_1m,
+    SUM(target_churn_2m) AS churn_2m,
+    SUM(target_churn_3m) AS churn_3m,
 
-Defer finding 1 (multi-horizon target column integration with temporal splitting and model training) to the next implementation stage.
+    ROUND(AVG(target_churn_1m) * 100, 4) AS churn_rate_1m,
+    ROUND(AVG(target_churn_2m) * 100, 4) AS churn_rate_2m,
+    ROUND(AVG(target_churn_3m) * 100, 4) AS churn_rate_3m
 
-Preserve all existing churn logic, snapshot configuration, QA isolation, six-month compatibility and DEV execution functionality.
+FROM mer_wealth_dev.mer_wealth_mra_mlops.member_retention_ground_truth_1m_2m_3m
 
-Do not introduce additional guards, tables, frameworks or unrelated refactoring.
-
-Make minimal necessary changes. Provide a concise summary and the final DEV ground truth execution cell.
-
-Do not execute the pipeline, install dependencies or perform unnecessary iterations.
+GROUP BY as_of_date
+ORDER BY as_of_date;
