@@ -1,16 +1,14 @@
-Review the current uncommitted changes across the eight modified files against the previous implementation.
+Address only findings 2 and 3 from your latest code review.
 
-Perform a focused, read-only code review and confirm:
+1. Restore the pre-existing exclude_from_model_development control for protected tables. Ensure the new DEV ground truth table remains usable for authorized DEV development.
+2. Check existing destination account_id/as_of_date keys for duplicates before MERGE persistence. Fail with a clear error if duplicates exist. Do not automatically delete existing records.
 
-1. Existing churn classification logic remains unchanged, including Release Authority exclusion.
-2. DEV ground truth generation processes exactly 20 snapshots.
-3. Reserved QA snapshots cannot enter model development.
-4. Pending verification status does not block authorized DEV model development.
-5. Existing six-month workflows, datasets and models remain unaffected.
-6. Persistence is resume-safe and prevents duplicate account-snapshot records.
-7. The provided Databricks execution cell matches the updated function signature.
-8. No unnecessary or unrelated code changes have been introduced.
+Defer finding 1 (multi-horizon target column integration with temporal splitting and model training) to the next implementation stage.
 
-Report any actual defects or regressions identified, with file and line references.
+Preserve all existing churn logic, snapshot configuration, QA isolation, six-month compatibility and DEV execution functionality.
 
-Do not modify files, run terminal commands, install dependencies or execute the pipeline. Keep the review concise.
+Do not introduce additional guards, tables, frameworks or unrelated refactoring.
+
+Make minimal necessary changes. Provide a concise summary and the final DEV ground truth execution cell.
+
+Do not execute the pipeline, install dependencies or perform unnecessary iterations.
