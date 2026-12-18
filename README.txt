@@ -1,14 +1,14 @@
 %sql
 SELECT
-    as_of_date,
-    split_type,
-    COUNT(*) AS total_records,
-    MIN(outcome_start_date) AS outcome_start,
-    MAX(outcome_end_date) AS outcome_end
-FROM mer_wealth_dev.mer_wealth_mra_mlops.member_retention_temporal_split_assignment_6month_snapshot_start_apr2024
-GROUP BY as_of_date, split_type
-ORDER BY as_of_date, split_type;
-
-≈=========
-%sql
-DESCRIBE TABLE mer_wealth_dev.mer_wealth_mra_mlops.member_retention_model_evaluation_results;
+    algorithm,
+    prediction_horizon,
+    train_start_date,
+    train_end_date,
+    validation_start_date,
+    validation_end_date,
+    test_start_date,
+    test_end_date,
+    COUNT(*) AS evaluation_records
+FROM mer_wealth_dev.mer_wealth_mra_mlops.member_retention_model_evaluation_results
+GROUP BY 1,2,3,4,5,6,7,8
+ORDER BY algorithm;
