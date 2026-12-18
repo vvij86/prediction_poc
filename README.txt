@@ -1,17 +1,14 @@
-Perform a read-only audit of our previous ML
-experiments, training notebooks, temporal split
-configuration and evaluation tables.
+Resume the previous audit from where it stopped.
 
-Confirm whether the following snapshot dates
-were previously used for model fitting,
-validation, hyperparameter tuning or testing:
+First check the existing temporal split table and
+previous model training configurations.
 
-2025-12-31
-2026-01-31
+Confirm whether 2025-12-31 and 2026-01-31
+were used for training, validation, tuning or testing.
 
-These two snapshots are proposed to be reserved
-exclusively for independent QA testing.
+Check recorded MLflow metadata if necessary.
 
-Report the evidence and any limitations.
-Do not modify code, configuration or tables.
-Do not execute model training.
+Return a concise summary with supporting evidence.
+Report unknowns if evidence is unavailable.
+Read-only investigation. Do not modify any files,
+notebooks, configurations or tables.
