@@ -1,41 +1,29 @@
-SELECT
-    account_id,
-    as_of_date,
-    current_account_fum_amount
-FROM mer_wealth_dev.mer_wealth_mra_mlops.member_retention_qa_ground_truth_1m_2m_3m
-WHERE as_of_date = '2025-12-31'
-  AND current_account_fum_amount > 0
-ORDER BY RAND(42)
-LIMIT 5;
-
-
-======
-
-DECLARE @AccountID INT = 123456;
-DECLARE @AsOfDate DATE = '2025-12-31';
-
-DECLARE @MonthStart DATE =
-    DATEFROMPARTS(YEAR(@AsOfDate), MONTH(@AsOfDate), 1);
-
-WITH LatestValuation AS (
-    SELECT
-        accountID,
-        MAX(investmentDate) AS latest_date
-    FROM edgeSource.accountInvestments
-    WHERE accountID = @AccountID
-      AND investmentDate BETWEEN @MonthStart AND @AsOfDate
-    GROUP BY accountID
+WITH deceased_accounts AS (
+    SELECT DISTINCT
+        q.account_id,
+        q.as_of_date,
+        q.target_churn_1m,
+        q.target_churn_2m,
+        q.target_churn_3m
+    FROM mer_wealth_dev.mer_wealth_mra_mlops
+        .member_retention_qa_ground_truth_1m_2m_3m q
+    INNER JOIN mer_wealth_dev.mer_wealth_landing_edge
+        .mscs_mrt_account_summary s
+        ON q.account_id = s.accountID
+    WHERE (
+        s.dateOfDeath IS NOT NULL
+        AND CAST(s.dateOfDeath AS DATE) <= q.as_of_date
+    )
+    OR COALESCE(
+        CAST(s.deathIndicatorFlag AS BOOLEAN), FALSE
+    ) = TRUE
 )
 SELECT
-    ai.accountID,
-    @AsOfDate AS as_of_date,
-    lv.latest_date AS valuation_date,
-    COUNT(*) AS investment_records,
-    SUM(ai.[value]) AS calculated_fum
-FROM edgeSource.accountInvestments ai
-INNER JOIN LatestValuation lv
-    ON ai.accountID = lv.accountID
-   AND ai.investmentDate = lv.latest_date
-GROUP BY
-    ai.accountID,
-    lv.latest_date;
+    as_of_date,
+    COUNT(*) AS total_deceased_accounts,
+    SUM(target_churn_1m) AS deceased_churned_1m,
+    SUM(target_churn_2m) AS deceased_churned_2m,
+    SUM(target_churn_3m) AS deceased_churned_3m
+FROM deceased_accounts
+GROUP BY as_of_date
+ORDER BY as_of_date;
