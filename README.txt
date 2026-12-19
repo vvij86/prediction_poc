@@ -1,18 +1,1 @@
-SELECT
-    as_of_date,
-    target_churn_1m,
-    target_churn_2m,
-    target_churn_3m,
-    COUNT(*) AS account_count
-FROM mer_wealth_dev.mer_wealth_mra_mlops
-    .member_retention_qa_ground_truth_1m_2m_3m
-GROUP BY
-    as_of_date,
-    target_churn_1m,
-    target_churn_2m,
-    target_churn_3m
-ORDER BY
-    as_of_date,
-    target_churn_1m,
-    target_churn_2m,
-    target_churn_3m;
+Train each algorithm separately for 1M, 2M and 3M targets. Evaluate each fold using PR-AUC, ROC-AUC, precision, recall, F1-score, accuracy, lift and probability calibration. PR-AUC will be used as the primary proposed model comparison metric due to the imbalanced nature of the churn dataset. All evaluation metrics will be recorded in MLflow.
