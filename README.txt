@@ -1,25 +1,26 @@
-All three multi-horizon logistic regression smoke
-tests completed successfully in Databricks ML Runtime.
+Implement minimal execution performance improvements
+in ml_mscs_mrt_baseline_model.py.
 
-Total execution time: approximately 51 minutes.
-All three MLflow runs were logged successfully.
+1. Specify explicit runtime-compatible pip_requirements
+   for MLflow model logging after verifying the actual
+   package versions and fitted pipeline dependencies.
 
-However, mlflow.spark.log_model produced a warning
-during pip requirement inference and fell back to
-pyspark==4.1.0.
+2. Persist validation predictions before calculating
+   multiple evaluation metrics, and unpersist them
+   in a finally block.
 
-Review the multi-horizon baseline implementation in
-ml_mscs_mrt_baseline_model.py.
+3. Record model_logging_time_seconds in MLflow.
 
-Check whether we can explicitly specify verified
-runtime-compatible pip requirements to avoid
-automatic dependency inference and reduce logging
-overhead.
+4. Preserve all existing data validations, features,
+   targets, model parameters and evaluation metrics.
 
-Also review repeated full-dataset scans across
-the three horizons and identify safe performance
-improvements without weakening data validation.
+5. Do not refactor multi-horizon orchestration.
 
-Follow .github/copilot-instructions.md.
+6. Do not modify the legacy single-horizon implementation.
 
-Do not modify any files yet. Provide recommendations.
+7. Follow .github/copilot-instructions.md.
+
+Perform static checks only. Do not install packages
+or execute training locally.
+
+Provide minimal Databricks verification steps.
