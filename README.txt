@@ -1,1 +1,1 @@
-Yes, Sai. Since the feature dataset is already generated, I can proceed with model training and evaluation. Hopefully, the decryption won't impact any of the existing feature values.
+Understood, Sai. Currently, our feature engineering uses the Bronze/landing layer. Should we switch only the relevant encrypted text fields to the Silver layer while retaining the existing source tables for the remaining features?
