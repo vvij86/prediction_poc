@@ -1,22 +1,25 @@
-## Databricks ML Runtime Compatibility
+All three multi-horizon logistic regression smoke
+tests completed successfully in Databricks ML Runtime.
 
-- DEV environment: Databricks Runtime 18 LTS ML.
-- Verified MLflow version: 3.8.1.
-- The shared cluster library dbt-databricks==1.9.0
-  introduces dependency conflicts.
+Total execution time: approximately 51 minutes.
+All three MLflow runs were logged successfully.
 
-Known compatible dependency versions:
-- databricks-sdk: 0.67.0
-- pydantic: 2.10.6
-- protobuf: 5.29.4
+However, mlflow.spark.log_model produced a warning
+during pip requirement inference and fell back to
+pyspark==4.1.0.
 
-- Verify dependency and API compatibility before
-  model training, evaluation and scoring.
-- Prefer notebook-scoped dependency fixes.
-- Do not automatically install or upgrade packages.
-- Do not modify shared cluster libraries or restart
-  shared clusters without approval.
-- Do not bypass corporate Artifactory restrictions.
-- Perform end-to-end smoke tests, including MLflow
-  logging, before full-scale execution.
-- Revalidate compatibility when the runtime changes.
+Review the multi-horizon baseline implementation in
+ml_mscs_mrt_baseline_model.py.
+
+Check whether we can explicitly specify verified
+runtime-compatible pip requirements to avoid
+automatic dependency inference and reduce logging
+overhead.
+
+Also review repeated full-dataset scans across
+the three horizons and identify safe performance
+improvements without weakening data validation.
+
+Follow .github/copilot-instructions.md.
+
+Do not modify any files yet. Provide recommendations.
