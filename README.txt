@@ -1,7 +1,5 @@
-Date Planned activity
-21 Dec – Mon Dataset splitting and initial model training
-22 Dec – Tue Remaining model experiments and evaluation
-23 Dec – Wed Model selection, refitting, DEV testing and MLflow registration
-24 Dec – Thu Batch scoring, churn drivers, persistent output tables and job creation
-25 Dec – Fri Final integration validation and documentation, if working
-28 Dec – Mon Buffer for fixes and development closure
+Yes, provided the encrypted text field is required only for the final scoring output and is not used as a model input feature.
+
+You can reply to Sai:
+
+> Sure, Sai. My understanding is that decryption can be handled during the scoring stage and should not block the current model training and evaluation activities. Please correct me if otherwise.
