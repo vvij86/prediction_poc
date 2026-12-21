@@ -1,13 +1,9 @@
-dbutils.library.restartPython()
+import mlflow.spark
 
+run_id = smoke_1m["run_id"]
+model_uri = f"runs:/{run_id}/pipeline_model"
 
-from databricks.sdk.config import Config
-from importlib.metadata import version
+loaded_model = mlflow.spark.load_model(model_uri)
 
-assert version("databricks-sdk") == "0.67.0"
-assert version("pydantic") == "2.10.6"
-assert version("protobuf") == "5.29.4"
-
-import ml_mscs_mrt_baseline_model as baseline
-
-print("Compatibility check passed")
+print("Model reload successful")
+print(type(loaded_model).__name__)
