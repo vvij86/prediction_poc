@@ -1,25 +1,22 @@
-from ml_mscs_mrt_baseline_model import (
-    MultiHorizonBaselineConfig,
-    train_multi_horizon_baseline_logistic_regression,
-)
+## Databricks ML Runtime Compatibility
 
-smoke_results = {}
+- DEV environment: Databricks Runtime 18 LTS ML.
+- Verified MLflow version: 3.8.1.
+- The shared cluster library dbt-databricks==1.9.0
+  introduces dependency conflicts.
 
-for horizon in (1, 2, 3):
-    smoke_results[horizon] = (
-        train_multi_horizon_baseline_logistic_regression(
-            spark,
-            MultiHorizonBaselineConfig(
-                horizon_months=horizon,
-                class_weighting="unweighted",
-                smoke_test=True,
-                smoke_rows_per_class=1000,
-            ),
-        )
-    )
+Known compatible dependency versions:
+- databricks-sdk: 0.67.0
+- pydantic: 2.10.6
+- protobuf: 5.29.4
 
-    print(
-        horizon,
-        smoke_results[horizon]["run_id"],
-        smoke_results[horizon]["metrics"],
-    )
+- Verify dependency and API compatibility before
+  model training, evaluation and scoring.
+- Prefer notebook-scoped dependency fixes.
+- Do not automatically install or upgrade packages.
+- Do not modify shared cluster libraries or restart
+  shared clusters without approval.
+- Do not bypass corporate Artifactory restrictions.
+- Perform end-to-end smoke tests, including MLflow
+  logging, before full-scale execution.
+- Revalidate compatibility when the runtime changes.
