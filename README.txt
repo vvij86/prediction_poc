@@ -1,12 +1,11 @@
-import pyspark
-import mlflow
-import importlib
-import ml_mscs_mrt_baseline_model as baseline
+smoke_1m = baseline.train_multi_horizon_baseline_logistic_regression(
+    spark,
+    baseline.MultiHorizonBaselineConfig(
+        horizon_months=1,
+        class_weighting="unweighted",
+        smoke_test=True,
+        smoke_rows_per_class=1000,
+    ),
+)
 
-print("PySpark:", pyspark.__version__)
-print("Spark:", spark.version)
-print("MLflow:", mlflow.__version__)
-
-importlib.reload(baseline)
-
-print(baseline.__file__)
+print(smoke_1m)
