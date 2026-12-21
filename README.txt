@@ -1,18 +1,25 @@
-%pip install --no-deps databricks-sdk==0.67.0 pydantic==2.10.6 protobuf==5.29.4
+from ml_mscs_mrt_baseline_model import (
+    MultiHorizonBaselineConfig,
+    train_multi_horizon_baseline_logistic_regression,
+)
 
+smoke_results = {}
 
-dbutils.library.restartPython()
+for horizon in (1, 2, 3):
+    smoke_results[horizon] = (
+        train_multi_horizon_baseline_logistic_regression(
+            spark,
+            MultiHorizonBaselineConfig(
+                horizon_months=horizon,
+                class_weighting="unweighted",
+                smoke_test=True,
+                smoke_rows_per_class=1000,
+            ),
+        )
+    )
 
-
-import mlflow
-import pydantic
-import google.protobuf
-from databricks.sdk.config import Config
-from importlib.metadata import version
-
-print("MLflow:", mlflow.__version__)
-print("Databricks SDK:", version("databricks-sdk"))
-print("Pydantic:", pydantic.__version__)
-print("Protobuf:", google.protobuf.__version__)
-
-print("Import compatibility check passed")
+    print(
+        horizon,
+        smoke_results[horizon]["run_id"],
+        smoke_results[horizon]["metrics"],
+    )
