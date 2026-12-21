@@ -1,11 +1,7 @@
-smoke_1m = baseline.train_multi_horizon_baseline_logistic_regression(
-    spark,
-    baseline.MultiHorizonBaselineConfig(
-        horizon_months=1,
-        class_weighting="unweighted",
-        smoke_test=True,
-        smoke_rows_per_class=1000,
-    ),
-)
+from importlib.metadata import version
 
-print(smoke_1m)
+print("SDK:", version("databricks-sdk"))
+print("Pydantic:", version("pydantic"))
+print("Protobuf:", version("protobuf"))
+
+from databricks.sdk.config import Config
