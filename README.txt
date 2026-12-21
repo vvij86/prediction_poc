@@ -1,2 +1,1 @@
-
-git ls-files | Select-String "requirements|pyproject.toml|poetry.lock|Pipfile|setup.py"
+Sai, I have integrated Snyk with VS Code. However, the Open Source scan is failing as our repository does not have a Python dependency manifest (requirements.txt), and Code Security is showing as disabled at Snyk. Shall I add a requirements.txt file? Also, is there any organisation-level configuration required to enable Snyk Code?
