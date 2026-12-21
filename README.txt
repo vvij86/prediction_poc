@@ -1,1 +1,1 @@
-Understood, Sai. Currently, our feature engineering uses the Bronze/landing layer. Should we switch only the relevant encrypted text fields to the Silver layer while retaining the existing source tables for the remaining features?
+
