@@ -1,9 +1,7 @@
-import mlflow.spark
+from dataclasses import asdict
 
-run_id = smoke_1m["run_id"]
-model_uri = f"runs:/{run_id}/pipeline_model"
+config = baseline.MultiHorizonBaselineConfig(
+    horizon_months=1
+)
 
-loaded_model = mlflow.spark.load_model(model_uri)
-
-print("Model reload successful")
-print(type(loaded_model).__name__)
+print(asdict(config))
