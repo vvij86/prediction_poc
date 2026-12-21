@@ -1,26 +1,12 @@
-Implement minimal execution performance improvements
-in ml_mscs_mrt_baseline_model.py.
+import pyspark
+import mlflow
+import importlib
+import ml_mscs_mrt_baseline_model as baseline
 
-1. Specify explicit runtime-compatible pip_requirements
-   for MLflow model logging after verifying the actual
-   package versions and fitted pipeline dependencies.
+print("PySpark:", pyspark.__version__)
+print("Spark:", spark.version)
+print("MLflow:", mlflow.__version__)
 
-2. Persist validation predictions before calculating
-   multiple evaluation metrics, and unpersist them
-   in a finally block.
+importlib.reload(baseline)
 
-3. Record model_logging_time_seconds in MLflow.
-
-4. Preserve all existing data validations, features,
-   targets, model parameters and evaluation metrics.
-
-5. Do not refactor multi-horizon orchestration.
-
-6. Do not modify the legacy single-horizon implementation.
-
-7. Follow .github/copilot-instructions.md.
-
-Perform static checks only. Do not install packages
-or execute training locally.
-
-Provide minimal Databricks verification steps.
+print(baseline.__file__)
