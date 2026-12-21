@@ -1,1 +1,7 @@
-Dataset split strategy	Proposed 70:15:15 temporal split (Training : Validation : DEV Internal Testing), based on chronological snapshot counts, with a three-month gap between supervised phases to prevent temporal leakage. Actual proposed allocation is 10:2:2 snapshots (71.4% : 14.3% : 14.3%), excluding six gap snapshots and two reserved QA snapshots. QA testing remains separate from model development.
+Date Planned activity
+21 Dec – Mon Dataset splitting and initial model training
+22 Dec – Tue Remaining model experiments and evaluation
+23 Dec – Wed Model selection, refitting, DEV testing and MLflow registration
+24 Dec – Thu Batch scoring, churn drivers, persistent output tables and job creation
+25 Dec – Fri Final integration validation and documentation, if working
+28 Dec – Mon Buffer for fixes and development closure
