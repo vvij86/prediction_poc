@@ -1,7 +1,7 @@
-from dataclasses import asdict
+sample_df = spark.table(config.feature_table).limit(10)
 
-config = baseline.MultiHorizonBaselineConfig(
-    horizon_months=1
+predictions = loaded_model.transform(sample_df)
+
+display(
+    predictions.select("prediction", "probability")
 )
-
-print(asdict(config))
