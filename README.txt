@@ -1,6 +1,12 @@
-import importlib.util
+from pprint import pprint
 
-print(
-    "CatBoost available:",
-    importlib.util.find_spec("catboost") is not None
+from ml_mscs_mrt_multi_horizon_tree_models import (
+    collect_tree_runtime_precheck
 )
+
+catboost_runtime = collect_tree_runtime_precheck(
+    spark,
+    algorithm="catboost"
+)
+
+pprint(catboost_runtime)
