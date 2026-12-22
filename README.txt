@@ -1,23 +1,19 @@
-import platform
-from importlib import metadata
+import pyspark
+import mlflow
+import xgboost
 
-print("Python:", platform.python_version())
-print("Spark:", spark.version)
+print("PySpark:", pyspark.__version__)
+print("MLflow:", mlflow.__version__)
+print("XGBoost:", xgboost.__version__)
 
-for package in (
-    "pyspark",
-    "mlflow",
-    "xgboost",
-    "catboost",
-    "catboost-spark",
-    "databricks-sdk",
-    "pydantic",
-    "protobuf",
-    "dbt-databricks",
-):
-    try:
-        version = metadata.version(package)
-    except metadata.PackageNotFoundError:
-        version = "Not installed as a Python distribution"
+from pprint import pprint
+from ml_mscs_mrt_multi_horizon_tree_models import (
+    collect_tree_runtime_precheck
+)
 
-    print(f"{package}: {version}")
+pprint(
+    collect_tree_runtime_precheck(
+        spark,
+        algorithm="xgboost"
+    )
+)
