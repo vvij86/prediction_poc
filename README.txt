@@ -1,14 +1,22 @@
-smoke_rf_3m_balanced = train_multi_horizon_tree_model(
-    spark,
-    MultiHorizonTreeConfig(
-        algorithm="random_forest",
-        baseline=MultiHorizonBaselineConfig(
-            horizon_months=3,
-            class_weighting="balanced",
-            smoke_test=True,
-            smoke_rows_per_class=1000,
-        ),
-    ),
-)
+full_rf_unweighted_results = {}
 
-print(smoke_rf_3m_balanced)
+for horizon in (3, 2, 1):
+
+    print(f"\nStarting Random Forest {horizon}M unweighted")
+
+    result = train_multi_horizon_tree_model(
+        spark,
+        MultiHorizonTreeConfig(
+            algorithm="random_forest",
+            baseline=MultiHorizonBaselineConfig(
+                horizon_months=horizon,
+                class_weighting="unweighted",
+                smoke_test=False,
+            ),
+        ),
+    )
+
+    full_rf_unweighted_results[horizon] = result
+
+    print(f"Completed Random Forest {horizon}M unweighted")
+    print(result)
