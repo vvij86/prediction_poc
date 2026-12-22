@@ -1,2 +1,35 @@
-Sai, please find the proposed DEV vs PROD cluster configuration. Model training is generally more resource-intensive than model scoring. Since our training activities will be performed in non-production environments and PROD will primarily be used for monthly scoring using the trained models, we can optimize the PROD compute capacity accordingly.
-The proposed configuration is an initial recommendation. We can finalize the PROD cluster sizing based on end-to-end performance testing with approximately 10 million representative records, considering execution time, memory utilization and compute cost.
+import importlib.util
+import importlib.metadata
+
+print("Spark version:", spark.version)
+
+print("\nCatBoost library availability:")
+
+for module in ["catboost", "catboost_spark"]:
+    available = importlib.util.find_spec(module) is not None
+    print(f"{module}: {available}")
+
+    if available:
+        try:
+            print(
+                "Version:",
+                importlib.metadata.version(module)
+            )
+        except importlib.metadata.PackageNotFoundError:
+            print("Version metadata unavailable")
+
+print("\nSpark configuration:")
+
+for key in [
+    "spark.executor.cores",
+    "spark.task.cpus",
+    "spark.executor.memory",
+    "spark.driver.memory",
+    "spark.dynamicAllocation.enabled"
+]:
+    print(f"{key}: {spark.sparkContext.getConf().get(key, 'Not explicitly configured')}")
+
+print(
+    "\nDefault parallelism:",
+    spark.sparkContext.defaultParallelism
+)
