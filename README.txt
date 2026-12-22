@@ -1,22 +1,2 @@
-full_rf_balanced_results = {}
-
-for horizon in (3, 2, 1):
-
-    print(f"\nStarting Random Forest {horizon}M balanced")
-
-    result = train_multi_horizon_tree_model(
-        spark,
-        MultiHorizonTreeConfig(
-            algorithm="random_forest",
-            baseline=MultiHorizonBaselineConfig(
-                horizon_months=horizon,
-                class_weighting="balanced",
-                smoke_test=False,
-            ),
-        ),
-    )
-
-    full_rf_balanced_results[horizon] = result
-
-    print(f"Completed Random Forest {horizon}M balanced")
-    print(result)
+Sai, please find the proposed DEV vs PROD cluster configuration. Model training is generally more resource-intensive than model scoring. Since our training activities will be performed in non-production environments and PROD will primarily be used for monthly scoring using the trained models, we can optimize the PROD compute capacity accordingly.
+The proposed configuration is an initial recommendation. We can finalize the PROD cluster sizing based on end-to-end performance testing with approximately 10 million representative records, considering execution time, memory utilization and compute cost.
