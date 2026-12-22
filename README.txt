@@ -1,11 +1,12 @@
-import mlflow
-import catboost
-import pyspark
-import sys
+from pprint import pprint
 
-print("MLflow:", mlflow.__version__)
-print("CatBoost:", catboost.__version__)
-print("PySpark:", pyspark.__version__)
-print("Python:", sys.version)
+from ml_mscs_mrt_multi_horizon_tree_models import (
+    collect_tree_runtime_precheck
+)
 
-print("MLflow location:", mlflow.__file__)
+pprint(
+    collect_tree_runtime_precheck(
+        spark,
+        algorithm="catboost"
+    )
+)
