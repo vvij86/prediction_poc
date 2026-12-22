@@ -1,2 +1,21 @@
+full_xgb_3m_results = {}
 
-Points 3 and 4: These are related to the ML development and evaluation methodology. No specific QA action is required on these points at this stage.
+for weighting in ("unweighted", "balanced"):
+
+    print(f"XGBoost 3M full training: {weighting}")
+
+    result = train_multi_horizon_tree_model(
+        spark,
+        MultiHorizonTreeConfig(
+            algorithm="xgboost",
+            baseline=MultiHorizonBaselineConfig(
+                horizon_months=3,
+                class_weighting=weighting,
+                smoke_test=False,
+            ),
+        ),
+    )
+
+    full_xgb_3m_results[weighting] = result
+
+    print(result)
