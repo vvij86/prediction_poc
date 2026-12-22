@@ -1,8 +1,20 @@
-import psutil
+from importlib import reload
 
-memory = psutil.virtual_memory()
+import ml_mscs_mrt_catboost
+import ml_mscs_mrt_multi_horizon_tree_models
 
-print("Total host RAM (MB):", memory.total // (1024 ** 2))
-print("Available host RAM (MB):", memory.available // (1024 ** 2))
-print("Free host RAM (MB):", memory.free // (1024 ** 2))
-print("Memory utilization (%):", memory.percent)
+reload(ml_mscs_mrt_catboost)
+reload(ml_mscs_mrt_multi_horizon_tree_models)
+
+from pprint import pprint
+
+from ml_mscs_mrt_multi_horizon_tree_models import (
+    collect_tree_runtime_precheck
+)
+
+catboost_runtime = collect_tree_runtime_precheck(
+    spark,
+    algorithm="catboost"
+)
+
+pprint(catboost_runtime)
