@@ -1,31 +1,8 @@
-from importlib import reload
-from pprint import pprint
+experiment_id = "1074067138973232"
 
-import mlflow
-import pyspark
-import psutil
-
-import ml_mscs_mrt_multi_horizon_tree_models as tree_models
-
-reload(tree_models)
-
-from ml_mscs_mrt_baseline_model import (
-    MultiHorizonBaselineConfig
+experiment = mlflow.set_experiment(
+    experiment_id=experiment_id
 )
 
-from ml_mscs_mrt_multi_horizon_tree_models import (
-    GBTHyperparameters,
-    MultiHorizonTreeConfig,
-    collect_tree_runtime_precheck,
-    train_multi_horizon_tree_model,
-)
-
-gbt_runtime = collect_tree_runtime_precheck(
-    spark,
-    algorithm="gbt"
-)
-
-pprint(gbt_runtime)
-
-print("Available RAM (MB):",
-      psutil.virtual_memory().available // 1024**2)
+print("Experiment ID:", experiment.experiment_id)
+print("Experiment name:", experiment.name)
