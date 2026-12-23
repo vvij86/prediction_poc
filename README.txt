@@ -1,5 +1,15 @@
-print("Completed unweighted horizons:",
-      list(full_xgb_unweighted_results.keys()))
+result = train_multi_horizon_tree_model(
+    spark,
+    MultiHorizonTreeConfig(
+        algorithm="xgboost",
+        baseline=MultiHorizonBaselineConfig(
+            horizon_months=1,
+            class_weighting="balanced",
+            smoke_test=False,
+        ),
+    ),
+)
 
-print("Completed balanced horizons:",
-      list(full_xgb_balanced_results.keys()))
+full_xgb_balanced_results[1] = result
+
+pprint(result)
