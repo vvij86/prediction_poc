@@ -1,37 +1,38 @@
-experiment_id = "1074067138973232"
+Fix the CatBoost runtime error in
+ml_mscs_mrt_catboost.py.
 
-experiment = mlflow.set_experiment(
-    experiment_id=experiment_id
+The actual Databricks 3M unweighted smoke test failed
+in _shared_spark_metrics() at line 402:
+
+scored = spark.createDataFrame(rows, schema).withColumn(
+    "prediction", F.lit(0.0)
 )
 
-print("Experiment ID:", experiment.experiment_id)
-print("Experiment name:", experiment.name)
+Error:
+[FIELD_STRUCT_LENGTH_MISMATCH]
+Length of object (2) does not match with length
+of fields (3).
 
-
-
-
-
-
-
-
-
-catboost_3m_unweighted_smoke = train_multi_horizon_catboost(
-    spark,
-    MultiHorizonBaselineConfig(
-        horizon_months=3,
-        class_weighting="unweighted",
-        smoke_test=True,
-        smoke_rows_per_class=1000,
-    ),
-    execution_mode="smoke",
-    execution_config=CatBoostExecutionConfig(
-        max_train_rows=10_000,
-        max_validation_rows=5_000,
-        absolute_max_train_rows=100_000,
-        absolute_max_validation_rows=50_000,
-        max_estimated_local_memory_mb=512,
-        sampling_seed=42,
-    ),
-)
-
-pprint(catboost_3m_unweighted_smoke)
+Requirements:
+1. Inspect the rows and schema construction and fix
+   the field count and data type mismatch.
+2. Verify the expected input schema of the shared
+   Spark metrics functions.
+3. Ensure prediction, probability, classification
+   threshold and positive-class handling are correct.
+4. Preserve existing ROC-AUC, PR-AUC, precision,
+   recall, F1 and confusion matrix calculation logic.
+5. Check subsequent model logging, reloading and
+   inference verification for similar schema issues.
+6. Preserve all existing memory safeguards, sampling,
+   temporal splits, feature selection and class
+   weighting logic.
+7. Make only the necessary CatBoost-specific changes.
+   Do not modify Logistic Regression, Random Forest
+   or XGBoost implementations.
+8. Follow .github/copilot-instructions.md.
+9. Perform static and syntax validation only.
+   Do not install dependencies or execute training.
+10. Provide a minimal Databricks runtime test for
+    the corrected metrics function before rerunning
+    the complete smoke test.
