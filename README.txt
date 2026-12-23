@@ -1,23 +1,28 @@
-full_xgb_balanced_results = {}
+import pandas as pd
 
-for horizon in [3, 2, 1]:
+rows = []
 
-    print(f"\nStarting XGBoost {horizon}M balanced")
+for weighting, results in [
+    ("Unweighted", full_xgb_unweighted_results),
+    ("Balanced", full_xgb_balanced_results),
+]:
+    for horizon, result in results.items():
 
-    result = train_multi_horizon_tree_model(
-        spark,
-        MultiHorizonTreeConfig(
-            algorithm="xgboost",
-            baseline=MultiHorizonBaselineConfig(
-                horizon_months=horizon,
-                class_weighting="balanced",
-                smoke_test=False,
-            ),
-        ),
-    )
+        metrics = result.get("metrics", {})
 
-    full_xgb_balanced_results[horizon] = result
+        rows.append({
+            "Horizon": f"{horizon}M",
+            "Class Weighting": weighting,
+            "ROC-AUC": metrics.get("roc_auc"),
+            "PR-AUC": metrics.get("pr_auc"),
+            "Accuracy": metrics.get("accuracy"),
+            "Precision": metrics.get("precision"),
+            "Recall": metrics.get("recall"),
+            "F1": metrics.get("f1"),
+            "TP": metrics.get("confusion_tp"),
+            "FP": metrics.get("confusion_fp"),
+            "TN": metrics.get("confusion_tn"),
+            "FN": metrics.get("confusion_fn"),
+        })
 
-    print(f"\nCompleted XGBoost {horizon}M balanced")
-
-    pprint(result)
+display(pd.DataFrame(rows).round(4))
