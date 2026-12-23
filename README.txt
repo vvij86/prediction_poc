@@ -1,47 +1,20 @@
-import catboost
+import os
+import psutil
 
-print("CatBoost version:", catboost.__version__)
+MB = 1024 ** 2
 
+memory = psutil.virtual_memory()
 
+print("Total memory (MB):", memory.total // MB)
+print("Available memory (MB):", memory.available // MB)
+print("Python process memory (MB):",
+      psutil.Process(os.getpid()).memory_info().rss // MB)
 
-%pip install catboost==1.2.10
-
-
-
-
-dbutils.library.restartPython()
-
-
-from importlib import reload
-from pprint import pprint
-
-import ml_mscs_mrt_catboost
-import ml_mscs_mrt_multi_horizon_tree_models
-
-reload(ml_mscs_mrt_catboost)
-reload(ml_mscs_mrt_multi_horizon_tree_models)
-
-from ml_mscs_mrt_multi_horizon_tree_models import (
-    collect_tree_runtime_precheck
-)
-
-catboost_runtime = collect_tree_runtime_precheck(
-    spark,
-    algorithm="catboost"
-)
-
-pprint(catboost_runtime)
-
-
-
-
-
-
-pprint(catboost_runtime.get("memory"))
-
-print("Warnings:", catboost_runtime.get("warnings"))
-
-
-
-
-
+for path in [
+    "/sys/fs/cgroup/memory.stat",
+    "/sys/fs/cgroup/memory/memory.stat"
+]:
+    if os.path.exists(path):
+        print("\nContainer memory breakdown:")
+        print(open(path).read())
+        break
