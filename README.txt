@@ -1,34 +1,57 @@
-import pandas as pd
+ml_mscs_mrt_catboost_execution
 
-rows = []
 
-for weighting, results in [
-    ("Unweighted", full_xgb_unweighted_results),
-    ("Balanced", full_xgb_balanced_results),
-]:
-    for horizon, result in results.items():
+import sys
+import mlflow
+import pyspark
+import catboost
+import psutil
 
-        m = result.get("metrics", {})
-        t = result.get("timings", {})
+print("Python:", sys.version)
+print("Spark:", spark.version)
+print("PySpark:", pyspark.__version__)
+print("MLflow:", mlflow.__version__)
+print("CatBoost:", catboost.__version__)
 
-        rows.append({
-            "Model": "XGBoost",
-            "Horizon": f"{horizon}M",
-            "Weighting": weighting,
-            "ROC-AUC": m.get("roc_auc"),
-            "PR-AUC": m.get("pr_auc"),
-            "Accuracy": m.get("accuracy"),
-            "Precision": m.get("precision"),
-            "Recall": m.get("recall"),
-            "F1": m.get("f1"),
-            "TP": m.get("confusion_tp"),
-            "FP": m.get("confusion_fp"),
-            "TN": m.get("confusion_tn"),
-            "FN": m.get("confusion_fn"),
-            "Execution Minutes": (
-                t.get("total_execution_time_seconds", 0) / 60
-            ),
-            "Run ID": result.get("run_id"),
-        })
+memory = psutil.virtual_memory()
 
-display(pd.DataFrame(rows).round(4))
+print("Total RAM (MB):", memory.total // 1024**2)
+print("Available RAM (MB):", memory.available // 1024**2)
+
+
+
+
+
+from pprint import pprint
+
+from ml_mscs_mrt_baseline_model import (
+    MultiHorizonBaselineConfig
+)
+
+from ml_mscs_mrt_catboost import (
+    CatBoostExecutionConfig,
+    train_multi_horizon_catboost
+)
+
+from ml_mscs_mrt_multi_horizon_tree_models import (
+    collect_tree_runtime_precheck
+)
+
+print("Project imports successful")
+
+
+
+
+
+catboost_runtime = collect_tree_runtime_precheck(
+    spark,
+    algorithm="catboost"
+)
+
+pprint(catboost_runtime)
+
+print("\nMemory details:")
+pprint(catboost_runtime.get("memory"))
+
+print("\nWarnings:")
+pprint(catboost_runtime.get("warnings"))
