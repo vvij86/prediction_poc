@@ -1,38 +1,30 @@
-Fix the CatBoost runtime error in
-ml_mscs_mrt_catboost.py.
+from importlib import reload
+import ml_mscs_mrt_catboost
 
-The actual Databricks 3M unweighted smoke test failed
-in _shared_spark_metrics() at line 402:
+reload(ml_mscs_mrt_catboost)
 
-scored = spark.createDataFrame(rows, schema).withColumn(
-    "prediction", F.lit(0.0)
+from ml_mscs_mrt_catboost import (
+    CatBoostExecutionConfig,
+    train_multi_horizon_catboost
 )
 
-Error:
-[FIELD_STRUCT_LENGTH_MISMATCH]
-Length of object (2) does not match with length
-of fields (3).
+metrics = ml_mscs_mrt_catboost._shared_spark_metrics(
+    spark,
+    labels=[0, 0, 1, 1],
+    probabilities=[0.1, 0.7, 0.6, 0.4],
+    threshold=0.6,
+)
 
-Requirements:
-1. Inspect the rows and schema construction and fix
-   the field count and data type mismatch.
-2. Verify the expected input schema of the shared
-   Spark metrics functions.
-3. Ensure prediction, probability, classification
-   threshold and positive-class handling are correct.
-4. Preserve existing ROC-AUC, PR-AUC, precision,
-   recall, F1 and confusion matrix calculation logic.
-5. Check subsequent model logging, reloading and
-   inference verification for similar schema issues.
-6. Preserve all existing memory safeguards, sampling,
-   temporal splits, feature selection and class
-   weighting logic.
-7. Make only the necessary CatBoost-specific changes.
-   Do not modify Logistic Regression, Random Forest
-   or XGBoost implementations.
-8. Follow .github/copilot-instructions.md.
-9. Perform static and syntax validation only.
-   Do not install dependencies or execute training.
-10. Provide a minimal Databricks runtime test for
-    the corrected metrics function before rerunning
-    the complete smoke test.
+pprint(metrics)
+
+assert metrics["confusion_tp"] == 1
+assert metrics["confusion_tn"] == 1
+assert metrics["confusion_fp"] == 1
+assert metrics["confusion_fn"] == 1
+assert abs(metrics["precision"] - 0.5) < 1e-9
+assert abs(metrics["recall"] - 0.5) < 1e-9
+assert abs(metrics["f1"] - 0.5) < 1e-9
+assert abs(metrics["roc_auc"] - 0.5) < 1e-9
+assert 0.0 <= metrics["pr_auc"] <= 1.0
+
+print("CatBoost metrics verification PASSED")
