@@ -1,14 +1,10 @@
-xgb_3m_balanced_smoke = train_multi_horizon_tree_model(
-    spark,
-    MultiHorizonTreeConfig(
-        algorithm="xgboost",
-        baseline=MultiHorizonBaselineConfig(
-            horizon_months=3,
-            class_weighting="balanced",
-            smoke_test=True,
-            smoke_rows_per_class=1000,
-        ),
-    ),
-)
-
-pprint(xgb_3m_balanced_smoke)
+for key in [
+    "run_id",
+    "metrics",
+    "timings",
+    "model_hyperparameters",
+    "inference_verification",
+    "warnings"
+]:
+    print(f"\n{key}:")
+    pprint(xgb_3m_unweighted_smoke.get(key))
