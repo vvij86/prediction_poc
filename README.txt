@@ -1,59 +1,29 @@
-Generate an Excel file containing the complete feature inventory for the Member Retention Analytics project for the QA team.
+Update the existing "MRT_Feature_Inventory.xlsx" to make it simple and easy to understand for QA and business users.
 
-Review the existing implementation across all relevant "ml_mscs_mrt_*.py" files, feature configuration, feature integration logic, and historical feature dataset generation code.
-
-Follow ".github/copilot-instructions.md".
-
-We expect approximately 92 features. Derive the exact feature list from the current implementation rather than assuming or hardcoding the count.
-
-Create an Excel file named "MRT_Feature_Inventory.xlsx" with the following columns:
+Retain only one worksheet named "Feature List" with the following six columns:
 
 1. S.No
-2. Feature Name – exact column name from the implementation
+2. Feature Name
 3. Feature Category
-4. Business Description
+4. Description
 5. Source Table(s)
-6. Source Column(s)
-7. Feature Calculation / Derivation Logic
-8. Lookback Period (e.g., as-of date, 30 days, 90 days, 12 months)
-9. Data Type
-10. NULL / Default Value Handling
-11. Source Python File
-12. QA Validation Guidance
+6. Lookback Period
 
-Group features into their applicable categories, such as:
+Requirements:
 
-- Account and member profile
-- Contribution features
-- Investment and investment switch features
-- Insurance features
-- Rollover and withdrawal features
-- Helpline and member engagement features
-- Retirement planning features
-- Third-party authority features
-- AccountEngagementWeb features
-- Other applicable feature categories
+- Retain all existing features without adding, removing or renaming any feature.
+- Rewrite the descriptions in simple, layman's language that non-technical users can easily understand.
+- Incorporate essential calculation logic and relevant business conditions into the Description column. No separate Calculation Logic column is required.
+- Use short source table names without Databricks catalog and schema prefixes.
+- Clearly mention the applicable lookback period, such as As of Snapshot Date, Last 30 Days, Last 90 Days or Last 12 Months.
+- Keep descriptions concise, meaningful and consistent with the actual implementation.
+- Remove all other columns and the Category Summary and Feature Exclusions worksheets.
+- Apply professional formatting with a header row, filters, frozen headers, appropriate column widths and readable row heights.
+- Ensure text is properly wrapped without overlapping or unnecessary blank space.
+- Do not include technical jargon, Python code or SQL expressions.
+- Do not modify any existing Python, SQL, configuration or notebook files.
+- Do not install dependencies or execute any Databricks jobs.
 
-Create the following worksheets:
+Update the existing Excel file in the same location. Do not create another Excel file.
 
-Sheet 1 – Feature Inventory
-Complete feature-level details with one row per feature.
-
-Sheet 2 – Category Summary
-Feature category, number of features and overall total.
-
-Sheet 3 – Feature Exclusions
-List identifier columns, target labels, technical metadata, leakage-related exclusions, and features excluded from model training, with reasons where available. Distinguish features present in the dataset from features actually selected during model training.
-
-Important instructions:
-
-- Use the latest implemented feature logic, including AccountEngagementWeb features.
-- Preserve exact feature names and source table references.
-- Do not change any existing Python, SQL, configuration or notebook files.
-- Do not execute Databricks jobs, model training or database queries.
-- Do not install any additional dependencies.
-- Do not invent missing descriptions, source columns or calculation logic. Mark unverified information explicitly.
-- If the actual feature count differs from 92, explain the discrepancy without artificially adding or removing features.
-- Format the Excel sheet professionally with filters, frozen headers, wrapped text and appropriate column widths.
-
-Save the Excel file in the local project workspace and provide its location, total feature count, and category-wise summary.
+After completing the update, confirm the total feature count, worksheet count and column count.
