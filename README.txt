@@ -1,1 +1,1 @@
-The second three-month gap between validation and internal testing is optional and was introduced for model development purposes. Without this gap, two months of the outcome period could overlap with the data already evaluated during validation. I wanted to assess the model on a completely separate outcome period to better understand its generalization performance. 
+
