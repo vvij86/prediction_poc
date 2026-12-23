@@ -1,20 +1,26 @@
-import os
 import psutil
 
-MB = 1024 ** 2
+processes = []
 
-memory = psutil.virtual_memory()
+for p in psutil.process_iter(
+    ["pid", "name", "memory_info"]
+):
+    try:
+        info = p.info
+        if info["memory_info"]:
+            processes.append({
+                "pid": info["pid"],
+                "name": info["name"],
+                "memory_mb": round(
+                    info["memory_info"].rss / 1024**2, 2
+                )
+            })
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        pass
 
-print("Total memory (MB):", memory.total // MB)
-print("Available memory (MB):", memory.available // MB)
-print("Python process memory (MB):",
-      psutil.Process(os.getpid()).memory_info().rss // MB)
-
-for path in [
-    "/sys/fs/cgroup/memory.stat",
-    "/sys/fs/cgroup/memory/memory.stat"
-]:
-    if os.path.exists(path):
-        print("\nContainer memory breakdown:")
-        print(open(path).read())
-        break
+for p in sorted(
+    processes,
+    key=lambda x: x["memory_mb"],
+    reverse=True
+)[:10]:
+    print(p)
