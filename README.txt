@@ -1,240 +1,315 @@
-# Cell 23 - XGBoost Hyperparameter Tuning
+# Cell 25 - Tuned XGBoost Threshold Optimization
 
-import time
+import mlflow
 import pandas as pd
 
-from mlflow.tracking import MlflowClient
-
-from ml_mscs_mrt_baseline_model import (
-    MultiHorizonBaselineConfig
-)
-
-from ml_mscs_mrt_multi_horizon_tree_models import (
-    MultiHorizonTreeConfig,
-    XGBoostHyperparameters,
-    train_multi_horizon_tree_model
-)
-
-client = MlflowClient()
+from pyspark.sql import functions as F
+from pyspark.ml.functions import vector_to_array
 
 
-# 1. Retrieve original balanced XGBoost run
+# 1. Define threshold grid
 
-xgb_baseline_run_id = comparison_3m.loc[
-    (comparison_3m["algorithm"] == "XGBoost")
-    & (comparison_3m["class_weighting"] == "balanced"),
-    "run_id"
-].iloc[0]
-
-baseline_run = client.get_run(xgb_baseline_run_id)
-
-baseline_params = baseline_run.data.params
-
-experiment_name = client.get_experiment(
-    baseline_run.info.experiment_id
-).name
-
-
-# 2. Verify original dataset versions
-
-dataset_keys = [
-    ("feature_source_table", "feature_source_version"),
-    ("ground_truth_table", "ground_truth_table_version"),
-    ("temporal_split_table", "temporal_split_table_version")
+xgb_threshold_grid = [
+    0.001, 0.005, 0.01, 0.015,
+    0.02, 0.025, 0.03, 0.035,
+    0.04, 0.045, 0.05, 0.075,
+    0.10, 0.15, 0.20, 0.25,
+    0.30, 0.35, 0.40, 0.45,
+    0.50, 0.55, 0.60, 0.65,
+    0.70, 0.75, 0.80, 0.85,
+    0.90, 0.95, 0.99
 ]
 
+xgb_threshold_results = []
 
-def verify_dataset_versions(params):
-
-    for table_key, version_key in dataset_keys:
-
-        table_name = params[table_key]
-
-        expected_version = int(params[version_key])
-
-        current_version = spark.sql(
-            f"DESCRIBE HISTORY {table_name} LIMIT 1"
-        ).first()["version"]
-
-        print(
-            f"{table_key}: "
-            f"Expected={expected_version}, "
-            f"Current={current_version}"
-        )
-
-        assert current_version == expected_version, (
-            f"Dataset version mismatch: {table_name}. "
-            f"Expected {expected_version}, "
-            f"Found {current_version}"
-        )
+target = "target_churn_3m"
+keys = ["account_id", "as_of_date"]
 
 
-verify_dataset_versions(baseline_params)
+# 2. Evaluate each tuned model sequentially
 
-print("Dataset versions verified successfully")
+for _, trial in xgb_tuning_df.iterrows():
 
-
-# 3. Define XGBoost tuning configurations
-
-xgb_trials = [
-    {
-        "trial": "trial_01",
-        "max_depth": 4,
-        "n_estimators": 100,
-        "learning_rate": 0.1
-    },
-    {
-        "trial": "trial_02",
-        "max_depth": 6,
-        "n_estimators": 200,
-        "learning_rate": 0.05
-    },
-    {
-        "trial": "trial_03",
-        "max_depth": 7,
-        "n_estimators": 100,
-        "learning_rate": 0.1
-    }
-]
-
-xgb_tuning_results = []
-
-
-# 4. Execute tuning trials sequentially
-
-for trial in xgb_trials:
+    run_id = trial["run_id"]
+    trial_name = trial["trial"]
 
     print("\n" + "=" * 70)
-    print("Starting:", trial["trial"])
-    print("Hyperparameters:", trial)
+    print("Evaluating:", trial_name)
+    print("Run ID:", run_id)
     print("=" * 70)
 
-    verify_dataset_versions(baseline_params)
+    # Load saved model
 
-    start_time = time.time()
+    model_uri = f"runs:/{run_id}/pipeline_model"
 
-    config = MultiHorizonTreeConfig(
+    tuned_model = mlflow.spark.load_model(
+        model_uri
+    )
 
-        algorithm="xgboost",
+    # Score original validation dataset
 
-        baseline=MultiHorizonBaselineConfig(
-            horizon_months=3,
-            class_weighting="balanced",
-            smoke_test=False,
-            classification_threshold=0.5,
-            mlflow_experiment_name=experiment_name,
-            feature_table=baseline_params["feature_source_table"],
-            ground_truth_table=baseline_params["ground_truth_table"],
-            temporal_split_table=baseline_params["temporal_split_table"]
-        ),
-
-        xgboost=XGBoostHyperparameters(
-            max_depth=trial["max_depth"],
-            n_estimators=trial["n_estimators"],
-            learning_rate=trial["learning_rate"],
-            subsample=0.8,
-            colsample_bytree=0.8,
-            tree_method="hist",
-            random_state=42,
-            num_workers=8
+    scored_df = (
+        tuned_model.transform(
+            validation_df.drop(
+                target,
+                "_split_label"
+            )
+        )
+        .select(
+            *keys,
+            vector_to_array(
+                F.col("probability")
+            )[1].alias("churn_score")
+        )
+        .join(
+            validation_keys,
+            keys,
+            "inner"
         )
     )
 
-    # Train model
+    score = F.col("churn_score")
+    label = F.col("_split_label")
 
-    result = train_multi_horizon_tree_model(
-        spark,
-        config
+    # Validate scoring population
+
+    aggregations = [
+        F.count("*").alias("total_rows"),
+
+        F.countDistinct(
+            *keys
+        ).alias("distinct_keys"),
+
+        F.sum(
+            F.when(label == 1, 1).otherwise(0)
+        ).alias("actual_churn"),
+
+        F.sum(
+            F.when(
+                score.isNull()
+                | F.isnan(score)
+                | (score < 0)
+                | (score > 1),
+                1
+            ).otherwise(0)
+        ).alias("invalid_scores"),
+
+        F.sum(
+            F.when(
+                label.isNull()
+                | (~label.isin(0, 1)),
+                1
+            ).otherwise(0)
+        ).alias("invalid_labels")
+    ]
+
+    # Build threshold-level aggregations
+
+    for i, threshold in enumerate(
+        xgb_threshold_grid
+    ):
+
+        aggregations.extend([
+
+            F.sum(
+                F.when(
+                    (score >= threshold)
+                    & (label == 1),
+                    1
+                ).otherwise(0)
+            ).alias(f"tp_{i}"),
+
+            F.sum(
+                F.when(
+                    (score >= threshold)
+                    & (label == 0),
+                    1
+                ).otherwise(0)
+            ).alias(f"fp_{i}")
+        ])
+
+    result = (
+        scored_df
+        .agg(*aggregations)
+        .first()
+        .asDict()
     )
 
-    run_id = result["run_id"]
+    total_rows = result["total_rows"]
+    actual_churn = result["actual_churn"]
+    actual_non_churn = total_rows - actual_churn
 
-    run_name = (
-        f"mrt_tuning_xgboost_3m_balanced_"
-        f"{trial['trial']}"
+    assert total_rows == 1750292
+    assert result["distinct_keys"] == total_rows
+    assert actual_churn == 67610
+    assert result["invalid_scores"] == 0
+    assert result["invalid_labels"] == 0
+
+    # 3. Verify default threshold against MLflow
+
+    default_index = xgb_threshold_grid.index(0.5)
+
+    default_tp = result[f"tp_{default_index}"]
+    default_fp = result[f"fp_{default_index}"]
+
+    default_fn = actual_churn - default_tp
+    default_tn = actual_non_churn - default_fp
+
+    assert default_tp == int(trial["tp"])
+    assert default_fp == int(trial["fp"])
+    assert default_fn == int(trial["fn"])
+    assert default_tn == int(trial["tn"])
+
+    print("Default threshold verification: PASSED")
+
+    # 4. Calculate metrics for every threshold
+
+    for i, threshold in enumerate(
+        xgb_threshold_grid
+    ):
+
+        tp = result[f"tp_{i}"]
+        fp = result[f"fp_{i}"]
+
+        fn = actual_churn - tp
+        tn = actual_non_churn - fp
+
+        predicted_churn = tp + fp
+
+        precision = (
+            tp / predicted_churn
+            if predicted_churn > 0
+            else 0.0
+        )
+
+        recall = tp / actual_churn
+
+        f1 = (
+            2 * precision * recall
+            / (precision + recall)
+            if precision + recall > 0
+            else 0.0
+        )
+
+        accuracy = (tp + tn) / total_rows
+
+        xgb_threshold_results.append({
+
+            "algorithm": "XGBoost",
+            "class_weighting": "balanced",
+            "trial": trial_name,
+            "run_id": run_id,
+
+            "max_depth": trial["max_depth"],
+            "n_estimators": trial["n_estimators"],
+            "learning_rate": trial["learning_rate"],
+
+            "threshold": threshold,
+            "roc_auc": trial["roc_auc"],
+            "pr_auc": trial["pr_auc"],
+
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+            "accuracy": accuracy,
+
+            "tp": tp,
+            "fp": fp,
+            "tn": tn,
+            "fn": fn,
+
+            "predicted_churn": predicted_churn,
+
+            "predicted_churn_pct": (
+                predicted_churn / total_rows * 100
+            ),
+
+            "baseline_verified": True
+        })
+
+    print("Completed:", trial_name)
+
+    del tuned_model
+    del scored_df
+
+
+# 5. Consolidated threshold results
+
+xgb_tuned_threshold_df = pd.DataFrame(
+    xgb_threshold_results
+)
+
+print(
+    "Total threshold configurations:",
+    len(xgb_tuned_threshold_df)
+)
+
+
+# 6. Select best F1 threshold per trial
+
+xgb_tuned_best = (
+    xgb_tuned_threshold_df
+    .sort_values(
+        ["f1", "precision"],
+        ascending=[False, False]
     )
-
-    # Identify tuning runs separately in MLflow
-
-    client.set_tag(
-        run_id,
-        "mlflow.runName",
-        run_name
+    .drop_duplicates(
+        subset=["trial"],
+        keep="first"
     )
+    .reset_index(drop=True)
+)
 
-    client.set_tag(
-        run_id,
-        "experiment_stage",
-        "hyperparameter_tuning"
+
+# 7. Include original balanced XGBoost baseline
+
+xgb_original_best = best_thresholds.loc[
+    (best_thresholds["algorithm"] == "XGBoost")
+    & (
+        best_thresholds["class_weighting"]
+        == "balanced"
     )
+].copy()
 
-    client.set_tag(
-        run_id,
-        "baseline_run_id",
-        xgb_baseline_run_id
-    )
-
-    # Retrieve completed run
-
-    completed_run = client.get_run(run_id)
-
-    # Verify datasets used during training
-
-    for table_key, version_key in dataset_keys:
-
-        assert (
-            completed_run.data.params[table_key]
-            == baseline_params[table_key]
-        ), f"Training dataset mismatch: {table_key}"
-
-        assert (
-            completed_run.data.params[version_key]
-            == baseline_params[version_key]
-        ), f"Training dataset version mismatch: {table_key}"
-
-    metrics = completed_run.data.metrics
-
-    elapsed_minutes = round(
-        (time.time() - start_time) / 60,
-        2
-    )
-
-    # Collect tuning results
-
-    xgb_tuning_results.append({
-        **trial,
-        "run_id": run_id,
-        "roc_auc": metrics.get("roc_auc"),
-        "pr_auc": metrics.get("pr_auc"),
-        "accuracy": metrics.get("accuracy"),
-        "precision": metrics.get("precision"),
-        "recall": metrics.get("recall"),
-        "f1": metrics.get("f1"),
-        "tp": metrics.get("confusion_tp"),
-        "tn": metrics.get("confusion_tn"),
-        "fp": metrics.get("confusion_fp"),
-        "fn": metrics.get("confusion_fn"),
-        "runtime_minutes": elapsed_minutes
-    })
-
-    print("\nCompleted:", run_name)
-    print("Run ID:", run_id)
-    print("Runtime (minutes):", elapsed_minutes)
-    print("Metrics:", metrics)
+xgb_original_best["trial"] = "original_baseline"
+xgb_original_best["max_depth"] = 6
+xgb_original_best["n_estimators"] = 100
+xgb_original_best["learning_rate"] = 0.1
 
 
-# 5. Display consolidated tuning results
+# 8. Final comparison
 
-xgb_tuning_df = pd.DataFrame(xgb_tuning_results)
+xgb_final_comparison = pd.concat(
+    [
+        xgb_original_best,
+        xgb_tuned_best
+    ],
+    ignore_index=True
+)
 
-print("\n" + "=" * 70)
-print("XGBOOST HYPERPARAMETER TUNING COMPLETED")
-print("Total completed trials:", len(xgb_tuning_df))
-print("=" * 70)
+xgb_final_comparison = (
+    xgb_final_comparison
+    .sort_values("f1", ascending=False)
+    .reset_index(drop=True)
+)
 
 display(
-    xgb_tuning_df.sort_values(
+    xgb_final_comparison[[
+        "trial",
+        "max_depth",
+        "n_estimators",
+        "learning_rate",
+        "threshold",
+        "roc_auc",
         "pr_auc",
-        ascending=False
-    ).reset_index(drop=True).round(6)
+        "precision",
+        "recall",
+        "f1",
+        "accuracy",
+        "tp",
+        "fp",
+        "fn",
+        "predicted_churn",
+        "predicted_churn_pct"
+    ]].round(6)
 )
