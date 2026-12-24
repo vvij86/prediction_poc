@@ -1,72 +1,61 @@
-model_inventory = []
+# Cell 8 - Candidate Model Validation
 
-for _, row in comparison_3m.iterrows():
+import pandas as pd
 
-    run_id = row["run_id"]
+run = client.get_run(candidate_run_id)
 
-    artifacts = [
-        a.path
-        for a in client.list_artifacts(run_id)
+print("Candidate Model: Random Forest - Unweighted")
+print("Prediction Horizon: 3 Months")
+print("Run ID:", candidate_run_id)
+print("Run Status:", run.info.status)
+
+# 1. Candidate comparison summary
+print("\n=== CANDIDATE SUMMARY ===")
+
+display(
+    comparison_3m[
+        (comparison_3m["algorithm"] == "Random Forest")
+        & (comparison_3m["class_weighting"] == "unweighted")
     ]
+)
 
-    model_inventory.append({
-        "algorithm": row["algorithm"],
-        "class_weighting": row["class_weighting"],
-        "pipeline_saved": "pipeline_model" in artifacts,
-        "preprocessing_saved": "preprocessing_model" in artifacts,
-        "split_summary_saved":
-            "dataset_and_split_summary.json" in artifacts,
-        "inference_verification_saved":
-            "inference_verification.json" in artifacts,
-        "run_id": run_id
-    })
+# 2. All recorded evaluation metrics
+print("\n=== EVALUATION METRICS ===")
 
-display(pd.DataFrame(model_inventory))
+display(pd.DataFrame(
+    sorted(run.data.metrics.items()),
+    columns=["metric", "value"]
+))
 
+# 3. Training configuration
+print("\n=== MODEL PARAMETERS ===")
 
+display(pd.DataFrame(
+    sorted(run.data.params.items()),
+    columns=["parameter", "value"]
+))
 
+# 4. Verification-related metadata
+print("\n=== VERIFICATION METADATA ===")
 
-
-
-
-
-
-
-
-
-candidate = comparison_3m[
-    (comparison_3m["algorithm"] == "Random Forest")
-    & (comparison_3m["class_weighting"] == "unweighted")
-].iloc[0]
-
-candidate_run_id = candidate["run_id"]
-
-artifact_names = [
-    "dataset_and_split_summary.json",
-    "run_context_summary.json",
-    "inference_verification.json"
+keywords = [
+    "verif", "leakage", "qa", "coverage",
+    "threshold", "split", "churn", "horizon"
 ]
 
-for artifact_name in artifact_names:
+metadata = []
 
-    print("\n" + "=" * 80)
-    print(artifact_name)
+for source, values in [
+    ("parameter", run.data.params),
+    ("tag", run.data.tags)
+]:
+    for key, value in values.items():
+        if any(k in key.lower() for k in keywords):
+            metadata.append((source, key, value))
 
-    artifact_data = mlflow.artifacts.load_dict(
-        f"runs:/{candidate_run_id}/{artifact_name}"
-    )
+display(pd.DataFrame(
+    metadata,
+    columns=["source", "key", "value"]
+))
 
-    pprint(artifact_data)
-
-print("\nPipeline model contents:")
-
-for artifact in client.list_artifacts(
-    candidate_run_id,
-    "pipeline_model"
-):
-    print(artifact.path)
-
-
-
-
-    
+print("\n=== VALIDATION REVIEW COMPLETED ===")
