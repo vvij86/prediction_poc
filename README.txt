@@ -1,134 +1,100 @@
-import numpy as np
-import pandas as pd
-import mlflow
-import json
+from pyspark.ml import PipelineModel
+from pyspark.sql import functions as F
 
-scored = full_refit_model.transform(
-    opt_validation
-).select(
-    "label",
-    vector_to_array("probability")[1].alias("p")
-).persist(StorageLevel.DISK_ONLY)
+candidates = [
+    (
+        "xgb_optuna_sample25_candidate",
+        sample_best["model"],
+        study_sample.best_trial.user_attrs["run_id"],
+        0.25,
+        float(sample_best["metrics"]["threshold"])
+    ),
+    (
+        "xgb_optuna_full_candidate",
+        full_refit_model,
+        refit_run_id,
+        1.0,
+        float(full_threshold_results.loc[
+            full_threshold_results["f2"].idxmax(),
+            "threshold"
+        ])
+    )
+]
+
+check_data = validation.limit(100).persist(
+    StorageLevel.MEMORY_AND_DISK
+)
+
+check_count = check_data.count()
+assert check_count > 0
+
+saved_candidates = {}
 
 try:
 
-    rows = Bucketizer(
-        splits=threshold_grid.tolist() + [float("inf")],
-        inputCol="p",
-        outputCol="bucket"
-    ).transform(scored).groupBy(
-        "bucket", "label"
-    ).count().collect()
+    for name, model, run_id, fraction, threshold in candidates:
 
-    counts = np.zeros((len(threshold_grid), 2))
+        print("Saving:", name)
 
-    for r in rows:
-        counts[int(r.bucket), int(r.label)] = r["count"]
-
-    assert counts.sum() == sum(r["count"] for r in val_counts)
-
-    cumulative = counts[::-1].cumsum(axis=0)[::-1]
-
-    tp = cumulative[:, 1]
-    fp = cumulative[:, 0]
-    fn = tp[0] - tp
-    tn = fp[0] - fp
-
-    full_threshold_results = pd.DataFrame({
-        "threshold": threshold_grid,
-        "precision": tp / np.maximum(tp + fp, 1),
-        "recall": tp / np.maximum(tp + fn, 1),
-        "f1": 2 * tp / np.maximum(2*tp + fn + fp, 1),
-        "f2": 5 * tp / np.maximum(5*tp + 4*fn + fp, 1),
-        "tp": tp.astype(int),
-        "fp": fp.astype(int),
-        "fn": fn.astype(int),
-        "tn": tn.astype(int),
-        "predicted_churn": (tp + fp).astype(int)
-    })
-
-    evaluator = BinaryClassificationEvaluator(
-        labelCol="label",
-        rawPredictionCol="p"
-    )
-
-    pr_auc = evaluator.evaluate(
-        scored, {evaluator.metricName: "areaUnderPR"}
-    )
-
-    roc_auc = evaluator.evaluate(
-        scored, {evaluator.metricName: "areaUnderROC"}
-    )
-
-    best = full_threshold_results.loc[
-        full_threshold_results["f2"].idxmax()
-    ]
-
-    print("PR-AUC:", pr_auc)
-    print("ROC-AUC:", roc_auc)
-    print("BEST F2 CONFIGURATION")
-
-    display(pd.DataFrame([best]).round(4))
-
-    options = []
-
-    def add_option(name, data, metric):
-        if not data.empty:
-            row = data.loc[data[metric].idxmax()].to_dict()
-            row["scenario"] = name
-            options.append(row)
-        else:
-            print(name, "- Not achieved")
-
-    df = full_threshold_results
-
-    add_option("Best F2", df, "f2")
-
-    for p in [0.40, 0.50, 0.60, 0.70, 0.80]:
-        add_option(
-            f"Max recall at {p:.0%} precision",
-            df[df["precision"] >= p],
-            "recall"
+        pipeline = PipelineModel(
+            stages=[*opt_preprocessor.stages, model]
         )
 
-    for r in [0.55, 0.60, 0.70, 0.80]:
-        add_option(
-            f"Max precision at {r:.0%} recall",
-            df[df["recall"] >= r],
-            "precision"
-        )
+        with mlflow.start_run(run_id=run_id):
 
-    full_summary = pd.DataFrame(options)
+            info = mlflow.spark.log_model(
+                pipeline,
+                artifact_path=name
+            )
 
-    display(full_summary[[
-        "scenario", "threshold", "precision",
-        "recall", "f1", "f2", "tp", "fp", "fn",
-        "predicted_churn"
-    ]].round(4))
+            saved_candidates[name] = info.model_uri
 
-    with mlflow.start_run(run_id=refit_run_id):
+            mlflow.log_dict(
+                {
+                    "training_fraction": fraction,
+                    "horizon_months": 3,
+                    "validation_best_f2_threshold": threshold,
+                    "feature_columns": used,
+                    "table_versions": versions,
+                    "status": "candidate_only"
+                },
+                "candidate_metadata.json"
+            )
 
-        mlflow.log_metrics({
-            **{
-                f"validation_{k}": float(v)
-                for k, v in best.to_dict().items()
-            },
-            "validation_pr_auc": float(pr_auc),
-            "validation_roc_auc": float(roc_auc)
-        })
+            mlflow.set_tag(
+                "candidate_model_uri", info.model_uri
+            )
 
-        mlflow.log_dict(
-            {
-                "threshold_results": json.loads(
-                    full_threshold_results.to_json(
-                        orient="records"
-                    )
-                )
-            },
-            "full_volume_threshold_results.json"
-        )
+            restored = mlflow.spark.load_model(
+                info.model_uri
+            )
 
-    print("FULL-VOLUME EVALUATION COMPLETED")
+            p1 = pipeline.transform(check_data).select(
+                *keys,
+                vector_to_array("probability")[1].alias("p1")
+            )
+
+            p2 = restored.transform(check_data).select(
+                *keys,
+                vector_to_array("probability")[1].alias("p2")
+            )
+
+            comparison = p1.join(p2, keys).agg(
+                F.count("*").alias("rows"),
+                F.max(
+                    F.abs(F.col("p1") - F.col("p2"))
+                ).alias("max_difference")
+            ).first()
+
+            assert comparison["rows"] == check_count
+            assert comparison["max_difference"] <= 1e-6
+
+            mlflow.set_tag("reload_verified", "true")
+
+            print("SAVED AND VERIFIED:", name)
+            print("Model URI:", info.model_uri)
 
 finally:
-    scored.unpersist()
+    check_data.unpersist()
+
+print("SAVED CANDIDATES:", saved_candidates)
