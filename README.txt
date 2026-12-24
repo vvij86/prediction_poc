@@ -1,2 +1,3 @@
-idx = int(np.argmax(f2))
-score = float(f2[idx])
+"precision_target_met": int(
+    precision[idx] >= MIN_PRECISION
+)
