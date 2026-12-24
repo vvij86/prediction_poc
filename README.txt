@@ -1,40 +1,34 @@
-# Cell 9 - Compare All 3-Month Models
+# Cell 10 - Threshold Optimisation Prerequisites
 
-evaluation_columns = [
-    "algorithm",
-    "class_weighting",
-    "roc_auc",
-    "pr_auc",
-    "accuracy",
-    "precision",
-    "recall",
-    "f1",
-    "confusion_tp",
-    "confusion_fp",
-    "confusion_fn",
-    "confusion_tn",
-    "actual_churn",
-    "predicted_churn",
-    "validation_rows"
+candidate_run = client.get_run(candidate_run_id)
+params = candidate_run.data.params
+
+table_configs = [
+    ("feature_source_table", "feature_source_version"),
+    ("ground_truth_table", "ground_truth_table_version"),
+    ("temporal_split_table", "temporal_split_table_version")
 ]
 
-available_columns = [
-    col for col in evaluation_columns
-    if col in comparison_3m.columns
-]
+for table_key, version_key in table_configs:
 
-print("=== 3-MONTH MODEL COMPARISON ===")
+    table_name = params[table_key]
+    version = int(params[version_key])
 
-display(
-    comparison_3m[available_columns]
-    .sort_values("pr_auc", ascending=False)
-    .reset_index(drop=True)
-)
+    print("\n" + "=" * 70)
+    print("Table:", table_name)
+    print("Version:", version)
 
-print("\n=== MODEL RANKING BY RECALL ===")
+    df = (
+        spark.read
+        .option("versionAsOf", version)
+        .table(table_name)
+    )
 
-display(
-    comparison_3m[available_columns]
-    .sort_values("recall", ascending=False)
-    .reset_index(drop=True)
-)
+    df.printSchema()
+
+print("\n=== AVAILABLE MODEL ARTIFACTS ===")
+
+for artifact in client.list_artifacts(candidate_run_id):
+    print(artifact.path)
+
+print("\n=== INSPECTION COMPLETED ===")
