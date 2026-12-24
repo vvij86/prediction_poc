@@ -1,15 +1,390 @@
-# Cell 25 - Tuned XGBoost Threshold Optimization
+# Cell 25 - Self-contained XGBoost Threshold Optimization
 
+import time
 import mlflow
+import mlflow.spark
 import pandas as pd
 
+from mlflow.tracking import MlflowClient
 from pyspark.sql import functions as F
 from pyspark.ml.functions import vector_to_array
 
+start_time = time.time()
 
-# 1. Define threshold grid
+client = MlflowClient()
 
-xgb_threshold_grid = [
+experiment_id = "1074067138973232"
+
+target = "target_churn_3m"
+
+keys = ["account_id", "as_of_date"]
+
+expected_validation_rows = 1750292
+expected_actual_churn = 67610
+
+
+# ============================================================
+# 1. Recover completed tuning experiments from MLflow
+# ============================================================
+
+tuned_runs = []
+
+for trial_no in ["01", "02", "03"]:
+
+    run_name = (
+        f"mrt_tuning_xgboost_3m_balanced_trial_{trial_no}"
+    )
+
+    matched_runs = client.search_runs(
+        experiment_ids=[experiment_id],
+        filter_string=(
+            "attributes.status = 'FINISHED' "
+            f"AND tags.`mlflow.runName` = '{run_name}'"
+        )
+    )
+
+    assert len(matched_runs) == 1, (
+        f"Expected exactly one completed run for {run_name}, "
+        f"found {len(matched_runs)}"
+    )
+
+    tuned_runs.append(matched_runs[0])
+
+    print(
+        "Recovered:",
+        run_name,
+        matched_runs[0].info.run_id
+    )
+
+
+# ============================================================
+# 2. Recover original baseline experiment
+# ============================================================
+
+baseline_run_ids = {
+    run.data.tags.get("baseline_run_id")
+    for run in tuned_runs
+}
+
+assert len(baseline_run_ids) == 1
+assert None not in baseline_run_ids
+
+baseline_run_id = next(iter(baseline_run_ids))
+
+baseline_run = client.get_run(baseline_run_id)
+
+assert baseline_run.info.status == "FINISHED"
+
+baseline_params = baseline_run.data.params
+
+print("\nOriginal baseline recovered:", baseline_run_id)
+
+
+# ============================================================
+# 3. Define model configurations
+# ============================================================
+
+model_configs = [
+    {
+        "trial": "original_baseline",
+        "run": baseline_run,
+        "max_depth": 6,
+        "n_estimators": 100,
+        "learning_rate": 0.1
+    },
+    {
+        "trial": "trial_01",
+        "run": tuned_runs[0],
+        "max_depth": 4,
+        "n_estimators": 100,
+        "learning_rate": 0.1
+    },
+    {
+        "trial": "trial_02",
+        "run": tuned_runs[1],
+        "max_depth": 6,
+        "n_estimators": 200,
+        "learning_rate": 0.05
+    },
+    {
+        "trial": "trial_03",
+        "run": tuned_runs[2],
+        "max_depth": 7,
+        "n_estimators": 100,
+        "learning_rate": 0.1
+    }
+]
+
+
+# ============================================================
+# 4. Verify dataset lineage across all models
+# ============================================================
+
+dataset_keys = [
+    ("feature_source_table", "feature_source_version"),
+    ("ground_truth_table", "ground_truth_table_version"),
+    ("temporal_split_table", "temporal_split_table_version")
+]
+
+for config in model_configs:
+
+    params = config["run"].data.params
+
+    assert params.get("target_column") == target
+
+    assert params.get("class_weighting") == "balanced"
+
+    assert params.get("smoke_test", "").lower() == "false"
+
+    for table_key, version_key in dataset_keys:
+
+        assert params[table_key] == baseline_params[table_key]
+
+        assert (
+            params[version_key] == baseline_params[version_key]
+        )
+
+print("\nAll four model dataset versions verified")
+
+
+# ============================================================
+# 5. Recover table names and original Delta versions
+# ============================================================
+
+feature_table = baseline_params["feature_source_table"]
+feature_version = int(
+    baseline_params["feature_source_version"]
+)
+
+ground_truth_table = baseline_params["ground_truth_table"]
+ground_truth_version = int(
+    baseline_params["ground_truth_table_version"]
+)
+
+split_table = baseline_params["temporal_split_table"]
+split_version = int(
+    baseline_params["temporal_split_table_version"]
+)
+
+print("\nDataset versions:")
+
+print("Feature table:", feature_version)
+print("Ground truth table:", ground_truth_version)
+print("Temporal split table:", split_version)
+
+
+# ============================================================
+# 6. Load original datasets using Delta time travel
+# ============================================================
+
+features = (
+    spark.read
+    .option("versionAsOf", feature_version)
+    .table(feature_table)
+)
+
+ground_truth = (
+    spark.read
+    .option("versionAsOf", ground_truth_version)
+    .table(ground_truth_table)
+)
+
+temporal_split = (
+    spark.read
+    .option("versionAsOf", split_version)
+    .table(split_table)
+)
+
+print("\nAll original Delta datasets loaded")
+
+print("Temporal split columns:", temporal_split.columns)
+
+
+# ============================================================
+# 7. Identify temporal split columns
+# ============================================================
+
+split_candidates = [
+    "split_name_3m",
+    "split_3m",
+    "split_assignment_3m",
+    "split_name",
+    "split",
+    "split_assignment",
+    "dataset_split",
+    "split_type",
+    "dataset_split_name",
+    "temporal_split",
+    "temporal_split_name"
+]
+
+split_column = next(
+    (
+        col for col in split_candidates
+        if col in temporal_split.columns
+    ),
+    None
+)
+
+assert split_column is not None, (
+    "Unable to identify temporal split column. "
+    f"Available columns: {temporal_split.columns}"
+)
+
+horizon_candidates = [
+    "horizon_months",
+    "prediction_horizon_months",
+    "target_horizon_months",
+    "prediction_horizon",
+    "horizon",
+    "target_column"
+]
+
+horizon_column = next(
+    (
+        col for col in horizon_candidates
+        if col in temporal_split.columns
+    ),
+    None
+)
+
+print("Split column:", split_column)
+print("Horizon column:", horizon_column)
+
+
+# ============================================================
+# 8. Reconstruct 3-month validation population
+# ============================================================
+
+validation_assignment = temporal_split
+
+if horizon_column is not None:
+
+    normalized_horizon = F.regexp_replace(
+        F.lower(
+            F.trim(
+                F.col(horizon_column).cast("string")
+            )
+        ),
+        "[ _-]",
+        ""
+    )
+
+    validation_assignment = validation_assignment.filter(
+        normalized_horizon.isin(
+            "3",
+            "3.0",
+            "3m",
+            "3month",
+            "3months",
+            "targetchurn3m"
+        )
+    )
+
+validation_assignment = (
+    validation_assignment
+    .filter(
+        F.upper(
+            F.trim(F.col(split_column))
+        ) == "VALIDATION"
+    )
+    .select(*keys)
+)
+
+validation_ground_truth = (
+    ground_truth
+    .select(
+        *keys,
+        F.col(target).cast("double").alias(target)
+    )
+)
+
+validation_df = (
+    features
+    .drop(target, "_split_label")
+    .join(
+        validation_assignment,
+        keys,
+        "inner"
+    )
+    .join(
+        validation_ground_truth,
+        keys,
+        "inner"
+    )
+    .withColumn(
+        "_split_label",
+        F.col(target)
+    )
+)
+
+validation_keys = validation_df.select(
+    *keys,
+    "_split_label"
+)
+
+
+# ============================================================
+# 9. Verify reconstructed validation dataset
+# ============================================================
+
+validation_summary = (
+    validation_keys
+    .agg(
+        F.count("*").alias("total_rows"),
+
+        F.countDistinct(
+            *keys
+        ).alias("distinct_keys"),
+
+        F.sum(
+            F.when(
+                F.col("_split_label") == 1,
+                1
+            ).otherwise(0)
+        ).alias("actual_churn"),
+
+        F.sum(
+            F.when(
+                F.col("_split_label").isNull()
+                | (~F.col("_split_label").isin(0, 1)),
+                1
+            ).otherwise(0)
+        ).alias("invalid_labels")
+    )
+    .first()
+    .asDict()
+)
+
+print("\nValidation dataset summary:")
+
+print(validation_summary)
+
+assert (
+    validation_summary["total_rows"]
+    == expected_validation_rows
+)
+
+assert (
+    validation_summary["distinct_keys"]
+    == expected_validation_rows
+)
+
+assert (
+    validation_summary["actual_churn"]
+    == expected_actual_churn
+)
+
+assert validation_summary["invalid_labels"] == 0
+
+print("Validation population verification: PASSED")
+
+
+# ============================================================
+# 10. Define threshold grid
+# ============================================================
+
+threshold_grid = [
     0.001, 0.005, 0.01, 0.015,
     0.02, 0.025, 0.03, 0.035,
     0.04, 0.045, 0.05, 0.075,
@@ -22,34 +397,34 @@ xgb_threshold_grid = [
 
 xgb_threshold_results = []
 
-target = "target_churn_3m"
-keys = ["account_id", "as_of_date"]
 
+# ============================================================
+# 11. Score all four models sequentially
+# ============================================================
 
-# 2. Evaluate each tuned model sequentially
+for config in model_configs:
 
-for _, trial in xgb_tuning_df.iterrows():
+    model_start = time.time()
 
-    run_id = trial["run_id"]
-    trial_name = trial["trial"]
+    run = config["run"]
+    run_id = run.info.run_id
+    trial_name = config["trial"]
+
+    metrics = run.data.metrics
 
     print("\n" + "=" * 70)
     print("Evaluating:", trial_name)
     print("Run ID:", run_id)
     print("=" * 70)
 
-    # Load saved model
-
     model_uri = f"runs:/{run_id}/pipeline_model"
 
-    tuned_model = mlflow.spark.load_model(
+    loaded_model = mlflow.spark.load_model(
         model_uri
     )
 
-    # Score original validation dataset
-
     scored_df = (
-        tuned_model.transform(
+        loaded_model.transform(
             validation_df.drop(
                 target,
                 "_split_label"
@@ -71,9 +446,8 @@ for _, trial in xgb_tuning_df.iterrows():
     score = F.col("churn_score")
     label = F.col("_split_label")
 
-    # Validate scoring population
-
     aggregations = [
+
         F.count("*").alias("total_rows"),
 
         F.countDistinct(
@@ -81,7 +455,10 @@ for _, trial in xgb_tuning_df.iterrows():
         ).alias("distinct_keys"),
 
         F.sum(
-            F.when(label == 1, 1).otherwise(0)
+            F.when(
+                label == 1,
+                1
+            ).otherwise(0)
         ).alias("actual_churn"),
 
         F.sum(
@@ -92,22 +469,10 @@ for _, trial in xgb_tuning_df.iterrows():
                 | (score > 1),
                 1
             ).otherwise(0)
-        ).alias("invalid_scores"),
-
-        F.sum(
-            F.when(
-                label.isNull()
-                | (~label.isin(0, 1)),
-                1
-            ).otherwise(0)
-        ).alias("invalid_labels")
+        ).alias("invalid_scores")
     ]
 
-    # Build threshold-level aggregations
-
-    for i, threshold in enumerate(
-        xgb_threshold_grid
-    ):
+    for i, threshold in enumerate(threshold_grid):
 
         aggregations.extend([
 
@@ -137,17 +502,23 @@ for _, trial in xgb_tuning_df.iterrows():
 
     total_rows = result["total_rows"]
     actual_churn = result["actual_churn"]
+
     actual_non_churn = total_rows - actual_churn
 
-    assert total_rows == 1750292
+    assert total_rows == expected_validation_rows
+
     assert result["distinct_keys"] == total_rows
-    assert actual_churn == 67610
+
+    assert actual_churn == expected_actual_churn
+
     assert result["invalid_scores"] == 0
-    assert result["invalid_labels"] == 0
 
-    # 3. Verify default threshold against MLflow
 
-    default_index = xgb_threshold_grid.index(0.5)
+    # ========================================================
+    # 12. Verify default threshold against original MLflow
+    # ========================================================
+
+    default_index = threshold_grid.index(0.5)
 
     default_tp = result[f"tp_{default_index}"]
     default_fp = result[f"fp_{default_index}"]
@@ -155,18 +526,19 @@ for _, trial in xgb_tuning_df.iterrows():
     default_fn = actual_churn - default_tp
     default_tn = actual_non_churn - default_fp
 
-    assert default_tp == int(trial["tp"])
-    assert default_fp == int(trial["fp"])
-    assert default_fn == int(trial["fn"])
-    assert default_tn == int(trial["tn"])
+    assert default_tp == int(metrics["confusion_tp"])
+    assert default_fp == int(metrics["confusion_fp"])
+    assert default_fn == int(metrics["confusion_fn"])
+    assert default_tn == int(metrics["confusion_tn"])
 
     print("Default threshold verification: PASSED")
 
-    # 4. Calculate metrics for every threshold
 
-    for i, threshold in enumerate(
-        xgb_threshold_grid
-    ):
+    # ========================================================
+    # 13. Calculate threshold metrics
+    # ========================================================
+
+    for i, threshold in enumerate(threshold_grid):
 
         tp = result[f"tp_{i}"]
         fp = result[f"fp_{i}"]
@@ -197,16 +569,18 @@ for _, trial in xgb_tuning_df.iterrows():
 
             "algorithm": "XGBoost",
             "class_weighting": "balanced",
+
             "trial": trial_name,
             "run_id": run_id,
 
-            "max_depth": trial["max_depth"],
-            "n_estimators": trial["n_estimators"],
-            "learning_rate": trial["learning_rate"],
+            "max_depth": config["max_depth"],
+            "n_estimators": config["n_estimators"],
+            "learning_rate": config["learning_rate"],
 
             "threshold": threshold,
-            "roc_auc": trial["roc_auc"],
-            "pr_auc": trial["pr_auc"],
+
+            "roc_auc": metrics["roc_auc"],
+            "pr_auc": metrics["pr_auc"],
 
             "precision": precision,
             "recall": recall,
@@ -229,25 +603,39 @@ for _, trial in xgb_tuning_df.iterrows():
 
     print("Completed:", trial_name)
 
-    del tuned_model
+    print(
+        "Runtime (minutes):",
+        round(
+            (time.time() - model_start) / 60,
+            2
+        )
+    )
+
+    del loaded_model
     del scored_df
 
 
-# 5. Consolidated threshold results
+# ============================================================
+# 14. Consolidate all threshold configurations
+# ============================================================
 
 xgb_tuned_threshold_df = pd.DataFrame(
     xgb_threshold_results
 )
 
 print(
-    "Total threshold configurations:",
+    "\nTotal threshold configurations:",
     len(xgb_tuned_threshold_df)
 )
 
+assert len(xgb_tuned_threshold_df) == 124
 
-# 6. Select best F1 threshold per trial
 
-xgb_tuned_best = (
+# ============================================================
+# 15. Select best threshold per model
+# ============================================================
+
+xgb_final_comparison = (
     xgb_tuned_threshold_df
     .sort_values(
         ["f1", "precision"],
@@ -260,37 +648,16 @@ xgb_tuned_best = (
     .reset_index(drop=True)
 )
 
+print("\n" + "=" * 70)
+print("XGBOOST THRESHOLD OPTIMIZATION COMPLETED")
+print("=" * 70)
 
-# 7. Include original balanced XGBoost baseline
-
-xgb_original_best = best_thresholds.loc[
-    (best_thresholds["algorithm"] == "XGBoost")
-    & (
-        best_thresholds["class_weighting"]
-        == "balanced"
+print(
+    "Total execution time (minutes):",
+    round(
+        (time.time() - start_time) / 60,
+        2
     )
-].copy()
-
-xgb_original_best["trial"] = "original_baseline"
-xgb_original_best["max_depth"] = 6
-xgb_original_best["n_estimators"] = 100
-xgb_original_best["learning_rate"] = 0.1
-
-
-# 8. Final comparison
-
-xgb_final_comparison = pd.concat(
-    [
-        xgb_original_best,
-        xgb_tuned_best
-    ],
-    ignore_index=True
-)
-
-xgb_final_comparison = (
-    xgb_final_comparison
-    .sort_values("f1", ascending=False)
-    .reset_index(drop=True)
 )
 
 display(
@@ -308,8 +675,10 @@ display(
         "accuracy",
         "tp",
         "fp",
+        "tn",
         "fn",
         "predicted_churn",
-        "predicted_churn_pct"
+        "predicted_churn_pct",
+        "baseline_verified"
     ]].round(6)
 )
