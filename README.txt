@@ -1,139 +1,29 @@
-# Cell 28 - Logistic Regression Tuning Precheck
-# Self-contained
+Follow .github/copilot-instructions.md.
 
-import inspect
-import mlflow
+Make a minimal, backward-compatible enhancement to ml_mscs_mrt_baseline_model.py to support Logistic Regression hyperparameter tuning.
 
-from mlflow.tracking import MlflowClient
+1. Extend MultiHorizonBaselineConfig by appending the following optional fields with defaults:
+   reg_param: float = 0.0
+   elastic_net_param: float = 0.0
+   max_iter: int = 100
+   mlflow_run_name: str | None = None
 
-import ml_mscs_mrt_baseline_model as lr_module
+2. In train_multi_horizon_baseline_logistic_regression, pass the configured regParam, elasticNetParam and maxIter values to the Spark LogisticRegression estimator.
 
-client = MlflowClient()
+3. Support the optional mlflow_run_name override. If it is None, preserve the existing preliminary run naming convention. Preserve the existing smoke-test suffix behaviour.
 
-experiment_id = "1074067138973232"
+4. Validate that reg_param is non-negative, elastic_net_param is between 0 and 1, and max_iter is positive.
 
-baseline_name = (
-    "mrt_preliminary_baseline_logreg_3m_unweighted"
-)
+5. Ensure MLflow logs the actual configured hyperparameters using the existing parameter names reg_param, elastic_net_param and max_iter.
 
-# 1. Recover original Logistic Regression run
+6. Preserve all existing feature selection, preprocessing, class weighting, temporal split handling, dataset version logging, validation metrics, model artifact paths and inference verification.
 
-matched_runs = client.search_runs(
-    experiment_ids=[experiment_id],
-    filter_string=(
-        "attributes.status = 'FINISHED' "
-        f"AND tags.`mlflow.runName` = '{baseline_name}'"
-    )
-)
+7. Preserve existing default model behaviour and backward compatibility. Do not modify the separate 6-month preliminary baseline training implementation, other model algorithms, data engineering modules or model registration logic.
 
-assert len(matched_runs) == 1, (
-    f"Expected one baseline run, found {len(matched_runs)}"
-)
+8. Do not register or promote any champion model.
 
-lr_baseline_run = matched_runs[0]
+9. Do not install local dependencies or execute full-volume training locally. Perform syntax/static validation only where available.
 
-lr_baseline_run_id = lr_baseline_run.info.run_id
+10. Show the exact code changes and confirm that the original default configuration remains unchanged.
 
-print("Original LR baseline:", lr_baseline_run_id)
-
-
-# 2. Inspect logged hyperparameters
-
-print("\n=== LOGGED MODEL PARAMETERS ===")
-
-for key, value in sorted(
-    lr_baseline_run.data.params.items()
-):
-
-    if any(
-        keyword in key.lower()
-        for keyword in [
-            "model",
-            "reg",
-            "elastic",
-            "iter",
-            "standardization",
-            "tolerance",
-            "threshold"
-        ]
-    ):
-
-        print(f"{key}: {value}")
-
-
-# 3. Inspect hyperparameter artifact if available
-
-artifact_paths = [
-    artifact.path
-    for artifact in client.list_artifacts(
-        lr_baseline_run_id
-    )
-]
-
-if "model_hyperparameters.json" in artifact_paths:
-
-    print("\n=== HYPERPARAMETER ARTIFACT ===")
-
-    print(
-        mlflow.artifacts.load_dict(
-            f"runs:/{lr_baseline_run_id}/"
-            "model_hyperparameters.json"
-        )
-    )
-
-
-# 4. Inspect configuration and training signatures
-
-print("\n=== CONFIGURATION AND TRAINING SIGNATURES ===")
-
-for name in dir(lr_module):
-
-    obj = getattr(lr_module, name)
-
-    if getattr(obj, "__module__", None) != lr_module.__name__:
-
-        continue
-
-    if (
-        inspect.isclass(obj)
-        or inspect.isfunction(obj)
-    ) and any(
-        keyword in name.lower()
-        for keyword in [
-            "config",
-            "hyperparam",
-            "train",
-            "logistic"
-        ]
-    ):
-
-        try:
-
-            print(
-                f"{name}: {inspect.signature(obj)}"
-            )
-
-        except (TypeError, ValueError):
-
-            pass
-
-
-# 5. Inspect Logistic Regression estimator configuration
-
-print("\n=== LOGISTIC REGRESSION ESTIMATOR CONFIG ===")
-
-source_lines = inspect.getsource(
-    lr_module
-).splitlines()
-
-for index, line in enumerate(source_lines):
-
-    if "LogisticRegression(" in line:
-
-        print("\n".join(
-            source_lines[
-                max(0, index - 3):index + 20
-            ]
-        ))
-
-print("\nLR TUNING PRECHECK COMPLETED")
+The Databricks runtime uses PySpark 4.1.0 and MLflow 3.8.1.
