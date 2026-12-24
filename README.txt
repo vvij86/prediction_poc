@@ -1,13 +1,27 @@
-Hi Sai, please find my updated progress and plan.
+from optuna.trial import TrialState
 
-🔄 24 Dec – Thu:
+# Lightweight Spark connectivity check
+print(spark.range(1000, numPartitions=4).count())
 
-- Consolidated model comparison completed across 14 model configurations and 665 threshold configurations.
-- Initial hyperparameter tuning and threshold optimisation completed.
-- Additional automated XGBoost fine-tuning is in progress to improve churn detection and minimise false negatives.
+failed_trials = [
+    t for t in study_f2.trials
+    if t.state == TrialState.FAIL
+]
 
-⬜ 25 Dec – Fri: Complete fine-tuning, model selection, refitting, DEV testing and MLflow model registration, followed by batch scoring, churn driver identification, persistent output tables and job creation.
+assert failed_trials, "No failed trial found"
 
-⬜ 28 Dec – Mon: Final integration validation, documentation, any required fixes and development closure.
+failed_trial = failed_trials[-1]
 
-Model finalisation is taking slightly longer than planned due to additional fine-tuning required to improve churn prediction performance.
+print("Retrying:", failed_trial.params)
+
+study_f2.enqueue_trial(failed_trial.params)
+
+study_f2.optimize(
+    objective,
+    n_trials=1,
+    n_jobs=1,
+    gc_after_trial=True
+)
+
+print("Best parameters:", study_f2.best_params)
+print("Best metrics:", study_f2.best_trial.user_attrs)
