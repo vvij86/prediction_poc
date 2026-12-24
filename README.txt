@@ -1,27 +1,21 @@
-import inspect
-
-print("=== Tree Configuration ===")
-print(inspect.signature(MultiHorizonTreeConfig))
-
-print("\n=== Baseline Configuration ===")
-print(inspect.signature(MultiHorizonBaselineConfig))
-
-print("\n=== Training Function ===")
-print(inspect.signature(train_multi_horizon_tree_model))
-
-print("\n=== Source File ===")
-print(inspect.getfile(train_multi_horizon_tree_model))
-
-print("\n=== Relevant Training Logic ===")
-
-source = inspect.getsource(
-    train_multi_horizon_tree_model
+cfg = MultiHorizonTreeConfig(
+    algorithm="xgboost",
+    baseline=MultiHorizonBaselineConfig(
+        horizon_months=3,
+        class_weighting="balanced",
+        smoke_test=False
+    )
 )
 
-for i, line in enumerate(source.splitlines(), 1):
-    if any(k in line.lower() for k in [
-        "load", "prepare", "split", "valid",
-        "holdout", "test", "weight", "params",
-        "fit", "evaluate", "return"
-    ]):
+print("=== XGBoost Configuration ===")
+print(cfg.xgboost)
+
+print("\n=== Data Preparation and Estimator ===")
+
+lines = inspect.getsource(
+    train_multi_horizon_tree_model
+).splitlines()
+
+for i, line in enumerate(lines, 1):
+    if 15 <= i <= 85 or 120 <= i <= 150:
         print(f"{i}: {line}")
