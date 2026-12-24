@@ -1,26 +1,70 @@
-Hi Sai, please find the updated progress and plan.
+ml_mscs_mrt_model_comparison_execution
 
-✅ 21 Dec – Mon: Dataset splitting, Logistic Regression training and evaluation completed for all six configurations (1M, 2M and 3M – weighted and unweighted).
 
-✅ 22 Dec – Tue:
 
-- Random Forest – Training and evaluation completed for all six configurations.
-- XGBoost and CatBoost – Initial smoke testing completed.
-- ML cluster upgrade request raised with the platform team.
 
-✅ 23 Dec – Wed:
+import mlflow
+import pandas as pd
 
-- DEV ML cluster configuration upgrade completed.
-- XGBoost – Full-volume training and evaluation completed for all six configurations.
-- CatBoost – Smoke testing completed successfully. Full-volume training deferred due to memory limitations and distributed library requirements.
-- LightGBM – Deferred due to additional library installation and runtime compatibility requirements.
-- GBTClassifier – Implemented as an alternative and completed training and evaluation for all six configurations.
-- All completed model experiments and evaluation metrics are logged in MLflow.
+from pprint import pprint
 
-🔄 24 Dec – Thu: Consolidated model comparison, threshold optimisation, model selection, refitting, DEV testing and MLflow model registration.
+experiment_id = "1074067138973232"
 
-🔲 25 Dec – Fri: Batch scoring, churn driver identification, persistent output tables and job creation.
+experiment = mlflow.set_experiment(
+    experiment_id=experiment_id
+)
 
-🔲 28 Dec – Mon: Final integration validation, documentation, any required fixes and development closure.
+print("Experiment ID:", experiment.experiment_id)
+print("Experiment name:", experiment.name)
 
-We are approximately one day behind the initial plan due to earlier cluster resource limitations. The cluster upgrade is now completed, and I am targeting development closure by 28 Dec, subject to successful validation.
+
+
+
+
+
+
+
+
+runs = mlflow.search_runs(
+    experiment_ids=[experiment_id],
+    filter_string="attributes.status = 'FINISHED'",
+    order_by=["start_time DESC"],
+    output_format="pandas"
+)
+
+print("Total completed MLflow runs:", len(runs))
+
+columns = [
+    "run_id",
+    "tags.mlflow.runName",
+    "params.algorithm",
+    "params.horizon_months",
+    "params.class_weighting",
+    "params.smoke_test",
+    "metrics.roc_auc",
+    "metrics.pr_auc",
+    "metrics.average_precision",
+    "metrics.accuracy",
+    "metrics.precision",
+    "metrics.recall",
+    "metrics.f1",
+    "metrics.confusion_tp",
+    "metrics.confusion_tn",
+    "metrics.confusion_fp",
+    "metrics.confusion_fn"
+]
+
+available_columns = [
+    col for col in columns
+    if col in runs.columns
+]
+
+display(runs[available_columns])
+
+
+
+
+
+
+
+
