@@ -1,127 +1,114 @@
-# Cell 16 - Consolidated Threshold Comparison
+# Cell 17 - Random Forest Diagnostic Audit
 
-import pandas as pd
-import numpy as np
+import json
 
-# 1. Combine existing threshold evaluation results
+# 1. Inspect model feature artifacts
 
-consolidated_results = pd.concat([
-    rf_threshold_results.assign(
-        model="Random Forest - Unweighted",
-        run_id=candidate_run_id
-    ),
-    xgb_balanced_threshold_results.assign(
-        model="XGBoost - Balanced",
-        run_id=xgb_balanced_run_id
-    ),
-    xgb_unweighted_threshold_results.assign(
-        model="XGBoost - Unweighted",
-        run_id=xgb_unweighted_run_id
+for artifact_name in [
+    "feature_selection_summary.json",
+    "feature_importance_summary.json"
+]:
+
+    path = client.download_artifacts(
+        candidate_run_id,
+        artifact_name
     )
-], ignore_index=True)
 
-# 2. Calculate F1 and F2 using exact confusion counts
+    with open(path, "r") as f:
+        artifact_data = json.load(f)
 
-tp = consolidated_results["actual_churn_detected"]
-fp = consolidated_results["false_positives"]
-fn = consolidated_results["false_negatives"]
+    print("\n===", artifact_name, "===")
 
-f1_denominator = 2 * tp + fp + fn
-f2_denominator = 5 * tp + fp + 4 * fn
+    if isinstance(artifact_data, dict):
+        for key, value in artifact_data.items():
 
-consolidated_results["f1_score"] = (
-    2 * tp / f1_denominator.replace(0, np.nan)
-).fillna(0).round(4)
+            if isinstance(value, list):
+                print(f"\n{key} - {len(value)} items")
 
-consolidated_results["f2_score"] = (
-    5 * tp / f2_denominator.replace(0, np.nan)
-).fillna(0).round(4)
+                if "select" in key.lower():
+                    print(value)
+                else:
+                    print(value[:15])
 
-consolidated_results["false_negative_rate_pct"] = (
-    fn / (tp + fn) * 100
-).round(2)
+            else:
+                print(key, ":", value)
 
-# 3. Select display columns
+    else:
+        print(str(artifact_data)[:5000])
 
-cols = [
-    "model",
-    "scenario",
-    "threshold",
+
+# 2. Score validation records
+
+rf_diagnostic = (
+    loaded_model.transform(
+        validation_df.drop(target, "_split_label")
+    )
+    .select(
+        *keys,
+        vector_to_array(F.col("probability"))[1]
+            .alias("churn_score")
+    )
+    .join(validation_keys, keys, "inner")
+)
+
+# 3. Apply selected diagnostic threshold
+
+rf_diagnostic = rf_diagnostic.withColumn(
     "predicted_churn",
-    "actual_churn_detected",
-    "false_negatives",
-    "false_positives",
-    "precision_pct",
-    "recall_pct",
-    "alert_pct",
-    "f1_score",
-    "f2_score",
-    "lift"
-]
-
-# 4. Best F2-score per model
-
-print("=== BEST F2-SCORE PER MODEL ===")
-
-best_f2 = (
-    consolidated_results
-    .sort_values("f2_score", ascending=False)
-    .drop_duplicates("model")
+    F.when(F.col("churn_score") >= 0.035, 1)
+     .otherwise(0)
 )
 
-display(best_f2[cols])
+# 4. Calculate metrics per snapshot
 
-# 5. Top-risk comparison
+snapshot_results = (
+    rf_diagnostic
+    .groupBy("as_of_date")
+    .agg(
+        F.count("*").alias("total_rows"),
 
-print("=== TOP-RISK POPULATION COMPARISON ===")
+        F.sum("_split_label").alias("actual_churn"),
 
-top_risk_results = consolidated_results[
-    consolidated_results["scenario"].str.startswith("Top")
-]
+        F.sum("predicted_churn").alias("predicted_churn"),
 
-display(
-    top_risk_results[cols]
-    .sort_values(
-        ["scenario", "false_negatives"],
-        ascending=[True, True]
+        F.sum(F.when(
+            (F.col("_split_label") == 1)
+            & (F.col("predicted_churn") == 1), 1
+        ).otherwise(0)).alias("true_positives"),
+
+        F.sum(F.when(
+            (F.col("_split_label") == 0)
+            & (F.col("predicted_churn") == 1), 1
+        ).otherwise(0)).alias("false_positives"),
+
+        F.sum(F.when(
+            (F.col("_split_label") == 1)
+            & (F.col("predicted_churn") == 0), 1
+        ).otherwise(0)).alias("false_negatives")
     )
-)
-
-# 6. Lowest false negatives under alert constraints
-
-print("=== LOWEST FALSE NEGATIVES BY ALERT BUDGET ===")
-
-budget_results = []
-
-total_rows = int(
-    client.get_run(candidate_run_id)
-    .data.metrics["validation_row_count"]
-)
-
-for budget in [5, 10, 20, 35, 50]:
-
-    eligible = consolidated_results[
-        consolidated_results["predicted_churn"]
-        <= total_rows * budget / 100
-    ]
-
-    best = (
-        eligible
-        .sort_values(
-            ["false_negatives", "false_positives"]
+    .withColumn(
+        "recall_pct",
+        F.when(
+            F.col("actual_churn") > 0,
+            F.round(
+                F.col("true_positives")
+                / F.col("actual_churn") * 100, 2
+            )
         )
-        .drop_duplicates("model")
-        .copy()
     )
-
-    best["max_alert_budget_pct"] = budget
-
-    budget_results.append(best)
-
-display(
-    pd.concat(budget_results, ignore_index=True)[
-        ["max_alert_budget_pct"] + cols
-    ]
+    .withColumn(
+        "precision_pct",
+        F.when(
+            F.col("predicted_churn") > 0,
+            F.round(
+                F.col("true_positives")
+                / F.col("predicted_churn") * 100, 2
+            )
+        )
+    )
+    .orderBy("as_of_date")
 )
 
-print("=== COMPARISON COMPLETED ===")
+print("\n=== SNAPSHOT-LEVEL PERFORMANCE ===")
+
+display(snapshot_results)
