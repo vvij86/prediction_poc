@@ -1,21 +1,27 @@
-print("Available dataset variables:\n")
+import inspect
 
-for name, obj in list(globals().items()):
+print("=== Tree Configuration ===")
+print(inspect.signature(MultiHorizonTreeConfig))
 
-    if name.startswith("_"):
-        continue
+print("\n=== Baseline Configuration ===")
+print(inspect.signature(MultiHorizonBaselineConfig))
 
-    if any(k in name.lower() for k in [
-        "train", "valid", "val_", "feature",
-        "target", "dtrain", "dval", "horizon"
+print("\n=== Training Function ===")
+print(inspect.signature(train_multi_horizon_tree_model))
+
+print("\n=== Source File ===")
+print(inspect.getfile(train_multi_horizon_tree_model))
+
+print("\n=== Relevant Training Logic ===")
+
+source = inspect.getsource(
+    train_multi_horizon_tree_model
+)
+
+for i, line in enumerate(source.splitlines(), 1):
+    if any(k in line.lower() for k in [
+        "load", "prepare", "split", "valid",
+        "holdout", "test", "weight", "params",
+        "fit", "evaluate", "return"
     ]):
-
-        if hasattr(obj, "shape"):
-            print(name, type(obj).__name__, obj.shape)
-
-        elif hasattr(obj, "columns"):
-            print(name, type(obj).__name__,
-                  "Columns:", len(obj.columns))
-
-        else:
-            print(name, type(obj).__name__)
+        print(f"{i}: {line}")
