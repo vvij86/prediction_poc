@@ -1,70 +1,95 @@
-ml_mscs_mrt_model_comparison_execution
+comparison_df = runs.copy()
 
-
-
-
-import mlflow
-import pandas as pd
-
-from pprint import pprint
-
-experiment_id = "1074067138973232"
-
-experiment = mlflow.set_experiment(
-    experiment_id=experiment_id
+# Extract model details from full-volume run names
+details = comparison_df["tags.mlflow.runName"].str.extract(
+    r"^mrt_preliminary_(baseline_logreg|random_forest|xgboost|gbt)_([123])m_(balanced|unweighted)$"
 )
 
-print("Experiment ID:", experiment.experiment_id)
-print("Experiment name:", experiment.name)
+details.columns = [
+    "algorithm",
+    "horizon_months",
+    "class_weighting"
+]
 
+comparison_df = comparison_df.join(details)
 
+# Exclude smoke tests and other non-baseline runs
+comparison_df = comparison_df[
+    comparison_df["algorithm"].notna()
+    & (
+        comparison_df["params.smoke_test"]
+        .astype(str)
+        .str.lower() == "false"
+    )
+].copy()
 
-
-
-
-
-
-
-runs = mlflow.search_runs(
-    experiment_ids=[experiment_id],
-    filter_string="attributes.status = 'FINISHED'",
-    order_by=["start_time DESC"],
-    output_format="pandas"
+comparison_df["horizon_months"] = (
+    comparison_df["horizon_months"].astype(int)
 )
 
-print("Total completed MLflow runs:", len(runs))
+comparison_df["algorithm"] = comparison_df["algorithm"].replace({
+    "baseline_logreg": "Logistic Regression",
+    "random_forest": "Random Forest",
+    "xgboost": "XGBoost",
+    "gbt": "GBTClassifier"
+})
 
-columns = [
-    "run_id",
-    "tags.mlflow.runName",
-    "params.algorithm",
-    "params.horizon_months",
-    "params.class_weighting",
-    "params.smoke_test",
-    "metrics.roc_auc",
-    "metrics.pr_auc",
-    "metrics.average_precision",
-    "metrics.accuracy",
-    "metrics.precision",
-    "metrics.recall",
-    "metrics.f1",
-    "metrics.confusion_tp",
-    "metrics.confusion_tn",
-    "metrics.confusion_fp",
-    "metrics.confusion_fn"
+metric_columns = [
+    "roc_auc",
+    "pr_auc",
+    "accuracy",
+    "precision",
+    "recall",
+    "f1",
+    "confusion_tp",
+    "confusion_tn",
+    "confusion_fp",
+    "confusion_fn"
 ]
 
-available_columns = [
-    col for col in columns
-    if col in runs.columns
+for metric in metric_columns:
+    comparison_df[metric] = comparison_df[
+        f"metrics.{metric}"
+    ]
+
+comparison_df["validation_rows"] = (
+    comparison_df["confusion_tp"]
+    + comparison_df["confusion_tn"]
+    + comparison_df["confusion_fp"]
+    + comparison_df["confusion_fn"]
+)
+
+comparison_df["predicted_churn"] = (
+    comparison_df["confusion_tp"]
+    + comparison_df["confusion_fp"]
+)
+
+comparison_df["actual_churn"] = (
+    comparison_df["confusion_tp"]
+    + comparison_df["confusion_fn"]
+)
+
+keys = [
+    "algorithm",
+    "horizon_months",
+    "class_weighting"
 ]
 
-display(runs[available_columns])
+assert not comparison_df.duplicated(keys).any(), \
+    "Duplicate full-volume experiments detected"
 
+assert len(comparison_df) == 24, \
+    f"Expected 24 experiments, found {len(comparison_df)}"
 
+comparison_df = comparison_df[
+    keys + metric_columns + [
+        "validation_rows",
+        "actual_churn",
+        "predicted_churn",
+        "run_id"
+    ]
+].sort_values(keys).reset_index(drop=True)
 
+print("Total full-volume experiments:", len(comparison_df))
 
-
-
-
-
+display(comparison_df.round(4))
