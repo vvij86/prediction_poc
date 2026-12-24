@@ -1,12 +1,28 @@
-comparison_3m = comparison_df[
-    comparison_df["horizon_months"] == 3
-].copy()
+from mlflow.tracking import MlflowClient
 
-comparison_3m = comparison_3m.sort_values(
-    "pr_auc",
-    ascending=False
-).reset_index(drop=True)
+client = MlflowClient()
 
-print("3-month model configurations:", len(comparison_3m))
+for _, row in comparison_3m.iterrows():
 
-display(comparison_3m.round(4))
+    run_id = row["run_id"]
+    run = client.get_run(run_id)
+
+    print("=" * 80)
+    print("Algorithm:", row["algorithm"])
+    print("Weighting:", row["class_weighting"])
+    print("Run ID:", run_id)
+    print("Artifact URI:", run.info.artifact_uri)
+
+    print("\nAvailable artifacts:")
+
+    for artifact in client.list_artifacts(run_id):
+        print(artifact.path)
+
+    outputs = getattr(run, "outputs", None)
+
+    if outputs is not None:
+        print("\nModel outputs:")
+        print(outputs)
+
+    print("\nLogged parameters:")
+    pprint(run.data.params)
