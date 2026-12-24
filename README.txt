@@ -1,81 +1,70 @@
-import pandas as pd
-import numpy as np
+import time
+import mlflow
 
-scored = sample_best["model"].transform(
-    opt_validation
-).select(
-    "label",
-    vector_to_array("probability")[1].alias("p")
-)
+best_params = study_sample.best_params.copy()
 
-rows = Bucketizer(
-    splits=threshold_grid.tolist() + [float("inf")],
-    inputCol="p",
-    outputCol="bucket"
-).transform(scored).groupBy(
-    "bucket", "label"
-).count().collect()
+print("Selected parameters:", best_params)
 
-counts = np.zeros((len(threshold_grid), 2))
-
-for r in rows:
-    counts[int(r.bucket), int(r.label)] = r["count"]
-
-assert counts.sum() == sum(r["count"] for r in val_counts)
-
-cumulative = counts[::-1].cumsum(axis=0)[::-1]
-
-tp = cumulative[:, 1]
-fp = cumulative[:, 0]
-fn = tp[0] - tp
-tn = fp[0] - fp
-
-sample_threshold_results = pd.DataFrame({
-    "threshold": threshold_grid,
-    "precision": tp / np.maximum(tp + fp, 1),
-    "recall": tp / np.maximum(tp + fn, 1),
-    "f1": 2 * tp / np.maximum(2*tp + fn + fp, 1),
-    "f2": 5 * tp / np.maximum(5*tp + 4*fn + fp, 1),
-    "tp": tp.astype(int),
-    "fp": fp.astype(int),
-    "fn": fn.astype(int),
-    "tn": tn.astype(int),
-    "predicted_churn": (tp + fp).astype(int)
+refit_estimator = estimator.copy({
+    estimator.getParam(k): v
+    for k, v in best_params.items()
 })
 
-options = []
+# Use only the columns required for training
+full_refit_train = full_train.select(
+    "features",
+    "label",
+    "class_weight"
+).persist(StorageLevel.DISK_ONLY)
 
-def add_option(name, data, metric):
+try:
 
-    if not data.empty:
-        row = data.loc[data[metric].idxmax()].to_dict()
-        row["scenario"] = name
-        options.append(row)
-    else:
-        print(name, "- Not achieved")
+    refit_counts = full_refit_train.groupBy(
+        "label"
+    ).count().collect()
 
-df = sample_threshold_results
+    assert {
+        r["label"]: r["count"] for r in refit_counts
+    } == {
+        r["label"]: r["count"] for r in train_counts
+    }
 
-add_option("Best F2", df, "f2")
+    print("FULL TRAIN:", refit_counts)
+    print("Starting full-volume XGBoost refitting")
 
-for p in [0.40, 0.50, 0.60, 0.70, 0.80]:
-    add_option(
-        f"Max recall at {p:.0%} precision",
-        df[df["precision"] >= p],
-        "recall"
-    )
+    with mlflow.start_run(
+        run_name="xgb_optuna_3m_full_refit",
+        nested=mlflow.active_run() is not None
+    ) as run:
 
-for r in [0.55, 0.60, 0.70, 0.80]:
-    add_option(
-        f"Max precision at {r:.0%} recall",
-        df[df["recall"] >= r],
-        "precision"
-    )
+        refit_run_id = run.info.run_id
 
-summary = pd.DataFrame(options)
+        mlflow.log_params(best_params)
 
-display(summary[[
-    "scenario", "threshold", "precision",
-    "recall", "f1", "f2", "tp", "fp", "fn",
-    "predicted_churn"
-]].round(4))
+        mlflow.log_params({
+            "horizon_months": 3,
+            "training_fraction": 1.0,
+            "class_weighting": "balanced",
+            "tuning_method": "Optuna",
+            "training_rows": sum(
+                r["count"] for r in refit_counts
+            )
+        })
+
+        start = time.perf_counter()
+
+        full_refit_model = refit_estimator.fit(
+            full_refit_train
+        )
+
+        elapsed = (time.perf_counter() - start) / 60
+
+        mlflow.log_metric("training_minutes", elapsed)
+
+        print("FULL-VOLUME REFITTING COMPLETED")
+        print("Training minutes:", round(elapsed, 2))
+        print("MLflow Run ID:", refit_run_id)
+
+finally:
+
+    full_refit_train.unpersist()
