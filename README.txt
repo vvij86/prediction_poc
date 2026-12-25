@@ -1,155 +1,137 @@
-# CELL 62 - CONSTANT PREDICTION DIAGNOSTIC
+# CELL 63 - CONTROLLED RANDOM FOREST SPLIT DIAGNOSTIC
 
-import numpy as np
+import time
 
 from pyspark.sql import functions as F
+from pyspark.ml.classification import RandomForestClassifier
 from pyspark.ml.functions import vector_to_array
-from pyspark.ml.stat import Summarizer
 from pyspark import StorageLevel
 
-# =====================================================
-# 1. INSPECT RANDOM FOREST TREES
-# =====================================================
+start_time = time.time()
 
-print("=== RANDOM FOREST TREE STRUCTURE ===")
+diagnostic_label = smoke_rf.getLabelCol()
+diagnostic_weight = "_rf_optuna_weight"
 
-tree_depths = [
-    tree.depth for tree in smoke_rf.trees
-]
-
-tree_nodes = [
-    tree.numNodes for tree in smoke_rf.trees
-]
-
-print("Number of trees:", len(tree_depths))
-print("Tree depths:", tree_depths)
-print("Tree node counts:", tree_nodes)
-
-print(
-    "Trees without splits:",
-    sum(depth == 0 for depth in tree_depths)
+# Use only a small portion of the existing TRAIN sample
+diagnostic_data = train_smoke.sample(
+    False, 0.10, 42
 )
 
-importances = smoke_rf.featureImportances.toArray()
+# Apply existing fitted preprocessing stages only
+for stage in smoke_model.stages[:-1]:
+    diagnostic_data = stage.transform(diagnostic_data)
 
-print(
-    "Non-zero feature importances:",
-    int(np.count_nonzero(importances))
-)
-
-# =====================================================
-# 2. CHECK TRAINING FEATURE VARIABILITY
-# =====================================================
-
-probe = (
-    smoke_model.transform(
-        train_smoke.sample(False, 0.10, 42)
-    )
-    .withColumn(
-        "_probe_vector",
-        vector_to_array("features")
-    )
-    .withColumn(
-        "_probe_score",
-        vector_to_array("probability")[1]
-    )
+diagnostic_data = (
+    diagnostic_data
+    .select("features", diagnostic_label)
+    .withColumn(diagnostic_weight, F.lit(1.0))
     .persist(StorageLevel.DISK_ONLY)
 )
 
 try:
 
-    probe_summary = probe.agg(
-        F.count("*").alias("rows"),
-        F.min("_probe_score").alias("min_score"),
-        F.max("_probe_score").alias("max_score"),
-        F.countDistinct(
-            "_probe_score"
-        ).alias("distinct_scores")
-    ).first()
+    print("=== DIAGNOSTIC SAMPLE ===")
 
-    print("\n=== TRAINING SCORE VARIABILITY ===")
-    print(probe_summary.asDict())
+    print("Training rows:", diagnostic_data.count())
 
-    variance_vector = (
-        probe.select(
-            Summarizer.metrics("variance")
-            .summary(F.col("features"))
-            .alias("summary")
-        )
-        .first()["summary"]["variance"]
-        .toArray()
-    )
+    diagnostic_data.groupBy(
+        diagnostic_label
+    ).count().show()
 
-    varying = int(
-        np.count_nonzero(variance_vector > 1e-12)
-    )
-
-    print("\n=== FEATURE VECTOR VARIABILITY ===")
-
-    print("Vector dimension:", len(variance_vector))
-    print("Varying components:", varying)
-    print(
-        "Constant components:",
-        len(variance_vector) - varying
-    )
-
-    # =================================================
-    # 3. CHECK IMPORTANT RETAINED PREDICTORS
-    # =================================================
-
-    key_features = [
-        "total_investment_value_asof",
-        "contribution_active_months_12m",
-        "days_since_last_contribution",
-        "employer_sg_amount_90d",
-        "recent_contribution_count_90d"
+    configs = [
+        ("A_UNWEIGHTED_SQRT", False, "sqrt"),
+        ("B_UNIT_WEIGHT_SQRT", True, "sqrt"),
+        ("C_UNIT_WEIGHT_ALL", True, "all")
     ]
 
-    aggregates = [F.count("*").alias("rows")]
+    results = []
 
-    for c in key_features:
+    for name, use_weight, subset_strategy in configs:
 
-        imputed_name = old_imputed_mapping[c]
+        print("\n" + "=" * 60)
+        print("EXPERIMENT:", name)
 
-        component_index = assembler_inputs.index(
-            imputed_name
+        params = {
+            "featuresCol": "features",
+            "labelCol": diagnostic_label,
+            "numTrees": 3,
+            "maxDepth": 2,
+            "maxBins": 64,
+            "minInstancesPerNode": 25,
+            "featureSubsetStrategy": subset_strategy,
+            "subsamplingRate": 0.8,
+            "impurity": "gini",
+            "minInfoGain": 0.0,
+            "bootstrap": True,
+            "seed": 42
+        }
+
+        if use_weight:
+            params["weightCol"] = diagnostic_weight
+
+        diagnostic_rf = RandomForestClassifier(
+            **params
         )
 
-        aggregates.extend([
-            F.avg(F.col(c)).alias(f"{c}_raw_avg"),
+        fitted_rf = diagnostic_rf.fit(
+            diagnostic_data
+        )
 
-            F.avg(
-                F.col("_probe_vector")[component_index]
-            ).alias(f"{c}_vector_avg")
-        ])
+        depths = [
+            tree.depth for tree in fitted_rf.trees
+        ]
 
-    class_stats = (
-        probe.groupBy(label_col)
-        .agg(*aggregates)
-        .orderBy(label_col)
-        .collect()
-    )
+        node_counts = [
+            tree.numNodes for tree in fitted_rf.trees
+        ]
 
-    print("\n=== RETAINED VS CHURNED FEATURE SUMMARY ===")
-
-    for row in class_stats:
-
-        print("\nClass:", row[label_col])
-        print("Records:", row["rows"])
-
-        for c in key_features:
-
-            print(
-                c,
-                "| Raw mean:",
-                row[f"{c}_raw_avg"],
-                "| Vector mean:",
-                row[f"{c}_vector_avg"]
+        scored = (
+            fitted_rf.transform(diagnostic_data)
+            .withColumn(
+                "positive_score",
+                vector_to_array("probability")[1]
             )
+        )
+
+        score_summary = scored.agg(
+            F.min("positive_score").alias("min_score"),
+            F.max("positive_score").alias("max_score"),
+            F.countDistinct("positive_score")
+             .alias("distinct_scores")
+        ).first().asDict()
+
+        result = {
+            "experiment": name,
+            "tree_depths": depths,
+            "tree_nodes": node_counts,
+            "trees_with_splits": sum(
+                depth > 0 for depth in depths
+            ),
+            **score_summary
+        }
+
+        results.append(result)
+
+        print(result)
+
+    print("\n=== DIAGNOSTIC COMPARISON ===")
+
+    for result in results:
+        print(result)
 
 finally:
-    probe.unpersist()
+    diagnostic_data.unpersist()
 
-print("\nConstant prediction diagnostic completed.")
-print("Models trained: 0")
+print("\n" + "=" * 60)
+print("CONTROLLED RF DIAGNOSTIC COMPLETED")
+print("Diagnostic models trained:", len(results))
+print("Full-volume models trained: 0")
+print("Independent TEST accessed: No")
+print("Models registered: 0")
 print("Tables modified: 0")
+print("Ground truth modified: No")
+
+print(
+    "Runtime (minutes):",
+    round((time.time() - start_time) / 60, 2)
+)
