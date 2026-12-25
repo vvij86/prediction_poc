@@ -1,37 +1,27 @@
 # ============================================================
-# CELL 44 - XGBOOST OPTUNA ROUND 2
+# CELL 45 - XGBOOST OPTUNA ROUND 2 FULL-DATA CANDIDATE
 # 3-month prediction horizon
-# 25% TRAIN and VALIDATION
-# Maximum 12 trials / 7200-second Optuna budget
-# Restart-safe completed-trial recovery
-# TEST and QA excluded
+# 100% TRAIN and VALIDATION
+# Exact threshold optimization
+# No TEST / QA / model registration
 # ============================================================
 
 import time
 import math
 import numpy as np
 import pandas as pd
-import optuna
 import mlflow
 import mlflow.spark
+import xgboost
+import pyarrow
 
 from mlflow.tracking import MlflowClient
-
 from pyspark import StorageLevel
 from pyspark.sql import functions as F
 from pyspark.ml import PipelineModel
 from pyspark.ml.functions import vector_to_array
 from pyspark.ml.evaluation import BinaryClassificationEvaluator
-
 from xgboost.spark import SparkXGBClassifier
-
-from sklearn.metrics import precision_recall_curve
-
-from optuna.distributions import (
-    IntDistribution,
-    FloatDistribution,
-    CategoricalDistribution
-)
 
 start_time = time.time()
 
@@ -40,35 +30,35 @@ client = MlflowClient()
 PARENT_RUN_ID = "bbd61caa77594b79b520968abadf0b62"
 
 PARENT_MODEL_URI = (
-    f"runs:/{PARENT_RUN_ID}/"
-    "xgb_optuna_full_candidate"
+    f"runs:/{PARENT_RUN_ID}/xgb_optuna_full_candidate"
 )
 
-parent_run = client.get_run(PARENT_RUN_ID)
-
-EXPERIMENT_ID = parent_run.info.experiment_id
+EXPERIMENT_ID = client.get_run(
+    PARENT_RUN_ID
+).info.experiment_id
 
 STUDY_ID = "xgb_round2_3m_v31_sample25"
 
-MAX_TRIALS = 12
-
-TIMEOUT_SECONDS = 7200
-
-SAMPLE_FRACTION = 0.25
-
-MIN_PRECISION = 0.60
-
-TARGET_RECALL = 0.70
-
-TARGET_F2 = 0.67
-
-SEED = 42
+RUN_NAME = "mrt_xgb_round2_3m_full_candidate"
 
 KEY_COLUMNS = ["account_id", "as_of_date"]
 
 TARGET_COLUMN = "target_churn_3m"
 
 LABEL_COLUMN = "_xgb_round2_label"
+
+MIN_PRECISION = 0.60
+TARGET_RECALL = 0.70
+TARGET_F2 = 0.67
+TARGET_PR_AUC = 0.60
+
+EXPECTED_TRAIN_ROWS = 8298008
+EXPECTED_TRAIN_POSITIVES = 211074
+
+EXPECTED_VALIDATION_ROWS = 1750292
+EXPECTED_VALIDATION_POSITIVES = 67610
+
+SEED = 42
 
 SCHEMA = "mer_wealth_dev.mer_wealth_mra_mlops"
 
@@ -92,42 +82,136 @@ EXPECTED_VERSIONS = {
 }
 
 print("=" * 70)
-print("XGBOOST ADVANCED OPTUNA ROUND 2")
+print("XGBOOST ROUND-2 FULL-DATA CANDIDATE")
 print("=" * 70)
 
-print("Maximum trials:", MAX_TRIALS)
-
-print("Optuna time budget:", TIMEOUT_SECONDS)
-
-print("Sample fraction:", SAMPLE_FRACTION)
-
 
 # ============================================================
-# 1. Verify successful smoke test
+# 1. Retrieve best completed Optuna trial
 # ============================================================
 
-smoke_runs = client.search_runs(
+runs = client.search_runs(
 
     experiment_ids=[EXPERIMENT_ID],
 
     filter_string=(
-        "tags.mlflow.runName = 'mrt_xgb_round2_3m_smoke'"
-        " AND tags.smoke_complete = 'true'"
+
+        f"tags.xgb_round2_study_id = '{STUDY_ID}'"
+
+        " AND tags.trial_complete = 'true'"
+
         " AND attributes.status = 'FINISHED'"
     ),
 
-    max_results=10
+    max_results=100
 )
 
-assert smoke_runs, (
-    "Successful XGBoost Round-2 smoke test not found"
+assert runs, "Completed Round-2 trials not found"
+
+eligible_runs = [
+
+    r for r in runs
+
+    if r.data.params.get(
+
+        "precision_constraint_met", ""
+
+    ).lower() == "true"
+]
+
+assert eligible_runs, (
+    "No feasible Optuna candidate found"
 )
 
-print("Smoke test verification: PASSED")
+best_run = max(
+
+    eligible_runs,
+
+    key=lambda r: (
+
+        r.data.metrics["optuna_objective"],
+
+        r.data.metrics["recall"],
+
+        r.data.metrics["pr_auc"]
+    )
+)
+
+p = best_run.data.params
+
+best_params = {
+
+    "max_depth": int(p["max_depth"]),
+
+    "n_estimators": int(p["n_estimators"]),
+
+    "learning_rate": float(p["learning_rate"]),
+
+    "min_child_weight": int(p["min_child_weight"]),
+
+    "subsample": float(p["subsample"]),
+
+    "colsample_bytree": float(p["colsample_bytree"]),
+
+    "gamma": float(p["gamma"]),
+
+    "reg_alpha": float(p["reg_alpha"]),
+
+    "reg_lambda": float(p["reg_lambda"])
+}
+
+CLASS_WEIGHTING = p["class_weighting"]
+
+NUM_WORKERS = int(p["num_workers"])
+
+print("\nCompleted Optuna trials:", len(runs))
+
+print("Selected trial:", p["study_trial_number"])
+
+print("Selected run:", best_run.info.run_id)
+
+print("\n=== BEST PARAMETERS ===")
+
+for key, value in best_params.items():
+
+    print(key, ":", value)
+
+print("Class weighting:", CLASS_WEIGHTING)
+print("Workers:", NUM_WORKERS)
+
+
+# Prevent accidental duplicate full training
+
+existing_candidates = client.search_runs(
+
+    experiment_ids=[EXPERIMENT_ID],
+
+    filter_string=(
+
+        f"tags.mlflow.runName = '{RUN_NAME}'"
+    ),
+
+    max_results=100
+)
+
+assert not any(
+
+    r.info.status in ("RUNNING", "SCHEDULED")
+
+    or (
+
+        r.info.status == "FINISHED"
+
+        and r.data.tags.get("candidate_complete") == "true"
+    )
+
+    for r in existing_candidates
+
+), "Full candidate already running or completed"
 
 
 # ============================================================
-# 2. Verify dataset versions
+# 2. Dataset version verification
 # ============================================================
 
 def verify_versions():
@@ -148,1545 +232,1437 @@ def verify_versions():
         )
 
         assert current == expected, (
+
             f"Unexpected dataset version: {table_name}"
+        )
+
+        print(
+            f"{table_name} | Version: {current} | PASSED"
         )
 
 
 verify_versions()
 
-print("Dataset version verification: PASSED")
-
 
 # ============================================================
-# 3. Optuna search space
+# 3. Load previous fitted preprocessing pipeline
 # ============================================================
 
-distributions = {
+previous_pipeline = mlflow.spark.load_model(
+    PARENT_MODEL_URI
+)
 
-    "max_depth": IntDistribution(6, 12),
+assert isinstance(
+    previous_pipeline,
+    PipelineModel
+)
 
-    "n_estimators": CategoricalDistribution(
-        [100, 150, 200, 300, 400]
-    ),
+previous_xgb = previous_pipeline.stages[-1]
 
-    "learning_rate": FloatDistribution(
-        0.02, 0.15, log=True
-    ),
+assert "XGBClassifier" in type(previous_xgb).__name__
 
-    "min_child_weight": IntDistribution(1, 30),
+preprocessor = PipelineModel(
+    stages=previous_pipeline.stages[:-1]
+)
 
-    "subsample": FloatDistribution(0.70, 1.0),
 
-    "colsample_bytree": FloatDistribution(0.60, 1.0),
+def get_previous_param(names, default=None):
 
-    "gamma": FloatDistribution(0.0, 5.0),
+    for name in names:
 
-    "reg_alpha": FloatDistribution(0.0, 5.0),
+        if previous_xgb.hasParam(name):
 
-    "reg_lambda": FloatDistribution(
-        1.0, 30.0, log=True
-    ),
+            param = previous_xgb.getParam(name)
 
-    "class_weighting": CategoricalDistribution([
+            if previous_xgb.isDefined(param):
 
-        "unweighted",
+                value = previous_xgb.getOrDefault(
+                    param
+                )
 
-        "light",
+                if value is not None:
 
-        "moderate",
+                    return value
 
-        "balanced"
-    ])
-}
+    return default
 
-study = optuna.create_study(
 
-    study_name=STUDY_ID,
+FEATURE_COLUMN = get_previous_param(
 
-    direction="maximize",
+    ["featuresCol", "features_col"]
+)
 
-    sampler=optuna.samplers.TPESampler(
+assert isinstance(FEATURE_COLUMN, str)
+assert FEATURE_COLUMN
 
-        seed=SEED,
+SPARSE_OPTIMIZATION = bool(
 
-        n_startup_trials=4
+    get_previous_param(
+
+        ["enable_sparse_data_optim"],
+
+        False
     )
 )
 
+MISSING_VALUE = float(
 
-# ============================================================
-# 4. Recover previously completed trials
-# ============================================================
+    get_previous_param(
 
-existing_runs = client.search_runs(
+        ["missing"],
 
-    experiment_ids=[EXPERIMENT_ID],
-
-    filter_string=(
-        f"tags.xgb_round2_study_id = '{STUDY_ID}'"
-    ),
-
-    max_results=100
+        float("nan")
+    )
 )
 
-running_runs = [
+if SPARSE_OPTIMIZATION:
 
-    r for r in existing_runs
+    assert MISSING_VALUE == 0.0
 
-    if r.info.status in ("RUNNING", "SCHEDULED")
+print("\nFeature column:", FEATURE_COLUMN)
+
+print("Sparse optimization:", SPARSE_OPTIMIZATION)
+
+
+# ============================================================
+# 4. Reconstruct full temporal datasets
+# ============================================================
+
+features = spark.read.table(FEATURE_TABLE)
+
+ground_truth = spark.read.table(GROUND_TRUTH_TABLE)
+
+temporal_split = spark.read.table(SPLIT_TABLE)
+
+split_candidates = [
+
+    "split_name_3m",
+    "split_3m",
+    "split_assignment_3m",
+    "split_name",
+    "split",
+    "split_assignment",
+    "dataset_split",
+    "split_type",
+    "dataset_split_name",
+    "temporal_split",
+    "temporal_split_name"
 ]
 
-assert not running_runs, (
+horizon_candidates = [
 
-    "An existing Round-2 trial is marked active. "
-    "Inspect its MLflow status before restarting."
-)
-
-completed_runs = [
-
-    r for r in existing_runs
-
-    if r.info.status == "FINISHED"
-
-    and r.data.tags.get("trial_complete") == "true"
+    "horizon_months",
+    "prediction_horizon_months",
+    "target_horizon_months",
+    "prediction_horizon",
+    "horizon",
+    "target_column"
 ]
 
-completed_runs.sort(
+split_column = next(
 
-    key=lambda r: int(
-        r.data.params["study_trial_number"]
-    )
+    (
+        c for c in split_candidates
+
+        if c in temporal_split.columns
+    ),
+
+    None
 )
 
-for run in completed_runs:
+assert split_column is not None
 
-    recovered_params = {}
+horizon_column = next(
 
-    for name, distribution in distributions.items():
+    (
+        c for c in horizon_candidates
 
-        value = run.data.params[name]
+        if c in temporal_split.columns
+    ),
 
-        if isinstance(distribution, IntDistribution):
+    None
+)
 
-            value = int(value)
+split_assignment = temporal_split
 
-        elif isinstance(
-            distribution,
-            FloatDistribution
-        ):
+if horizon_column is not None:
 
-            value = float(value)
+    normalized_horizon = F.regexp_replace(
 
-        elif name == "n_estimators":
+        F.lower(
+            F.trim(
+                F.col(horizon_column).cast("string")
+            )
+        ),
 
-            value = int(value)
+        "[ _-]",
 
-        recovered_params[name] = value
+        ""
+    )
 
-    recovered_trial = optuna.trial.create_trial(
+    split_assignment = split_assignment.filter(
 
-        params=recovered_params,
+        normalized_horizon.isin(
 
-        distributions=distributions,
-
-        value=float(
-            run.data.metrics["optuna_objective"]
+            "3",
+            "3.0",
+            "3m",
+            "3month",
+            "3months",
+            "targetchurn3m"
         )
     )
 
-    study.add_trial(recovered_trial)
+split_assignment = (
 
-remaining_trials = max(
+    split_assignment
 
-    0,
+    .withColumn(
 
-    MAX_TRIALS - len(completed_runs)
-)
+        "_evaluation_split",
 
-print("\nRecovered trials:", len(completed_runs))
-
-print("Remaining trials:", remaining_trials)
-
-
-# ============================================================
-# 5. Run tuning only when trials remain
-# ============================================================
-
-train_prepared = None
-validation_prepared = None
-
-if remaining_trials > 0:
-
-    try:
-
-        # ====================================================
-        # 5A. Load previous fitted preprocessing
-        # ====================================================
-
-        previous_pipeline = mlflow.spark.load_model(
-            PARENT_MODEL_URI
+        F.upper(
+            F.trim(F.col(split_column))
         )
+    )
 
-        assert isinstance(
-            previous_pipeline,
-            PipelineModel
-        )
+    .filter(
 
-        previous_xgb = previous_pipeline.stages[-1]
+        F.col("_evaluation_split").isin(
 
-        assert (
-            "XGBClassifier" in type(previous_xgb).__name__
-        )
-
-        preprocessor = PipelineModel(
-            stages=previous_pipeline.stages[:-1]
-        )
-
-
-        def get_previous_param(names, default=None):
-
-            for name in names:
-
-                if previous_xgb.hasParam(name):
-
-                    param = previous_xgb.getParam(name)
-
-                    if previous_xgb.isDefined(param):
-
-                        value = previous_xgb.getOrDefault(
-                            param
-                        )
-
-                        if value is not None:
-                            return value
-
-            return default
-
-
-        FEATURE_COLUMN = get_previous_param(
-
-            ["featuresCol", "features_col"]
-        )
-
-        assert isinstance(FEATURE_COLUMN, str)
-
-        assert FEATURE_COLUMN
-
-        NUM_WORKERS = int(
-
-            get_previous_param(
-                ["num_workers"],
-                1
-            )
-        )
-
-        assert NUM_WORKERS >= 1
-
-        SPARSE_OPTIMIZATION = bool(
-
-            get_previous_param(
-                ["enable_sparse_data_optim"],
-                False
-            )
-        )
-
-        MISSING_VALUE = float(
-
-            get_previous_param(
-                ["missing"],
-                float("nan")
-            )
-        )
-
-        if SPARSE_OPTIMIZATION:
-
-            assert MISSING_VALUE == 0.0
-
-        print("Feature column:", FEATURE_COLUMN)
-
-        print("XGBoost workers:", NUM_WORKERS)
-
-        print(
-            "Sparse optimization:",
-            SPARSE_OPTIMIZATION
-        )
-
-
-        # ====================================================
-        # 5B. Reconstruct TRAIN and VALIDATION
-        # ====================================================
-
-        features = spark.read.table(FEATURE_TABLE)
-
-        ground_truth = spark.read.table(
-            GROUND_TRUTH_TABLE
-        )
-
-        temporal_split = spark.read.table(
-            SPLIT_TABLE
-        )
-
-        split_candidates = [
-
-            "split_name_3m",
-            "split_3m",
-            "split_assignment_3m",
-            "split_name",
-            "split",
-            "split_assignment",
-            "dataset_split",
-            "split_type",
-            "dataset_split_name",
-            "temporal_split",
-            "temporal_split_name"
-        ]
-
-        horizon_candidates = [
-
-            "horizon_months",
-            "prediction_horizon_months",
-            "target_horizon_months",
-            "prediction_horizon",
-            "horizon",
-            "target_column"
-        ]
-
-        split_column = next(
-
-            (
-                c for c in split_candidates
-                if c in temporal_split.columns
-            ),
-
-            None
-        )
-
-        assert split_column is not None
-
-        horizon_column = next(
-
-            (
-                c for c in horizon_candidates
-                if c in temporal_split.columns
-            ),
-
-            None
-        )
-
-        split_assignment = temporal_split
-
-        if horizon_column is not None:
-
-            normalized_horizon = F.regexp_replace(
-
-                F.lower(
-                    F.trim(
-                        F.col(horizon_column).cast("string")
-                    )
-                ),
-
-                "[ _-]",
-
-                ""
-            )
-
-            split_assignment = split_assignment.filter(
-
-                normalized_horizon.isin(
-
-                    "3",
-                    "3.0",
-                    "3m",
-                    "3month",
-                    "3months",
-                    "targetchurn3m"
-                )
-            )
-
-        split_assignment = (
-
-            split_assignment
-
-            .withColumn(
-
-                "_evaluation_split",
-
-                F.upper(
-                    F.trim(F.col(split_column))
-                )
-            )
-
-            .filter(
-
-                F.col("_evaluation_split").isin(
-                    "TRAIN",
-                    "VALIDATION"
-                )
-            )
-
-            .select(
-                *KEY_COLUMNS,
-                "_evaluation_split"
-            )
-        )
-
-        raw_df = (
-
-            features
-
-            .drop(
-                TARGET_COLUMN,
-                "_evaluation_split",
-                "_split_label"
-            )
-
-            .join(
-                split_assignment,
-                KEY_COLUMNS,
-                "inner"
-            )
-
-            .join(
-
-                ground_truth.select(
-
-                    *KEY_COLUMNS,
-
-                    F.col(TARGET_COLUMN)
-                    .cast("double")
-                    .alias(LABEL_COLUMN)
-                ),
-
-                KEY_COLUMNS,
-
-                "inner"
-            )
-        )
-
-
-        # ====================================================
-        # 5C. Deterministic 25% sample
-        # ====================================================
-
-        sample_df = raw_df.filter(
-
-            F.pmod(
-
-                F.xxhash64(*KEY_COLUMNS),
-
-                F.lit(10000)
-
-            ) < int(SAMPLE_FRACTION * 10000)
-        )
-
-        train_raw = sample_df.filter(
-
-            F.col("_evaluation_split") == "TRAIN"
-        )
-
-        validation_raw = sample_df.filter(
-
-            F.col("_evaluation_split") == "VALIDATION"
-        )
-
-
-        def prepare_features(df):
-
-            labels = df.select(
-                *KEY_COLUMNS,
-                LABEL_COLUMN
-            )
-
-            transformed = preprocessor.transform(
-
-                df.drop(
-                    LABEL_COLUMN,
-                    "_evaluation_split"
-                )
-            )
-
-            return (
-
-                transformed
-
-                .select(
-                    *KEY_COLUMNS,
-                    FEATURE_COLUMN
-                )
-
-                .join(
-                    labels,
-                    KEY_COLUMNS,
-                    "inner"
-                )
-            )
-
-
-        def population_stats(df, name):
-
-            stats = df.agg(
-
-                F.count("*").alias("rows"),
-
-                F.countDistinct(
-                    *KEY_COLUMNS
-                ).alias("unique_keys"),
-
-                F.sum(
-
-                    F.when(
-                        F.col(LABEL_COLUMN) == 1.0,
-                        1
-                    ).otherwise(0)
-
-                ).alias("positives"),
-
-                F.sum(
-
-                    F.when(
-                        F.col(LABEL_COLUMN) == 0.0,
-                        1
-                    ).otherwise(0)
-
-                ).alias("negatives")
-
-            ).first()
-
-            assert stats["rows"] == stats["unique_keys"]
-
-            assert stats["positives"] > 0
-
-            assert stats["negatives"] > 0
-
-            assert (
-
-                stats["positives"] + stats["negatives"]
-
-                == stats["rows"]
-            )
-
-            print(f"\n{name} SAMPLE VERIFIED")
-
-            print("Rows:", stats["rows"])
-
-            print("Positives:", stats["positives"])
-
-            print("Negatives:", stats["negatives"])
-
-            return stats
-
-
-        print("\nPreparing 25% TRAIN sample...")
-
-        train_prepared = prepare_features(
-
-            train_raw
-
-        ).persist(StorageLevel.DISK_ONLY)
-
-        train_stats = population_stats(
-
-            train_prepared,
-
-            "TRAIN"
-        )
-
-        print("\nPreparing 25% VALIDATION sample...")
-
-        validation_prepared = prepare_features(
-
-            validation_raw
-
-        ).persist(StorageLevel.DISK_ONLY)
-
-        validation_stats = population_stats(
-
-            validation_prepared,
+            "TRAIN",
 
             "VALIDATION"
         )
+    )
 
-        assert 1900000 <= train_stats["rows"] <= 2200000
+    .select(
 
-        assert 400000 <= validation_stats["rows"] <= 470000
+        *KEY_COLUMNS,
 
-        # Same deterministic validation sample as RF Cell 39
-        assert validation_stats["positives"] == 16752
+        "_evaluation_split"
+    )
+)
 
-        feature_dimension = (
+raw_df = (
 
+    features
+
+    .drop(
+
+        TARGET_COLUMN,
+
+        "_evaluation_split",
+
+        "_split_label"
+    )
+
+    .join(
+
+        split_assignment,
+
+        KEY_COLUMNS,
+
+        "inner"
+    )
+
+    .join(
+
+        ground_truth.select(
+
+            *KEY_COLUMNS,
+
+            F.col(TARGET_COLUMN)
+
+            .cast("double")
+
+            .alias(LABEL_COLUMN)
+        ),
+
+        KEY_COLUMNS,
+
+        "inner"
+    )
+)
+
+train_raw = raw_df.filter(
+
+    F.col("_evaluation_split") == "TRAIN"
+)
+
+validation_raw = raw_df.filter(
+
+    F.col("_evaluation_split") == "VALIDATION"
+)
+
+
+# ============================================================
+# 5. Data preparation and population verification
+# ============================================================
+
+def prepare_features(df):
+
+    labels = df.select(
+
+        *KEY_COLUMNS,
+
+        LABEL_COLUMN
+    )
+
+    transformed = preprocessor.transform(
+
+        df.drop(
+
+            LABEL_COLUMN,
+
+            "_evaluation_split"
+        )
+    )
+
+    return (
+
+        transformed
+
+        .select(
+
+            *KEY_COLUMNS,
+
+            FEATURE_COLUMN
+        )
+
+        .join(
+
+            labels,
+
+            KEY_COLUMNS,
+
+            "inner"
+        )
+    )
+
+
+def verify_population(
+    df,
+    name,
+    expected_rows,
+    expected_positives
+):
+
+    stats = df.agg(
+
+        F.count("*").alias("rows"),
+
+        F.countDistinct(
+            *KEY_COLUMNS
+        ).alias("unique_keys"),
+
+        F.sum(
+
+            F.when(
+                F.col(LABEL_COLUMN) == 1.0, 1
+            ).otherwise(0)
+
+        ).alias("positives"),
+
+        F.sum(
+
+            F.when(
+                F.col(LABEL_COLUMN) == 0.0, 1
+            ).otherwise(0)
+
+        ).alias("negatives")
+
+    ).first()
+
+    assert stats["rows"] == expected_rows
+
+    assert stats["unique_keys"] == expected_rows
+
+    assert stats["positives"] == expected_positives
+
+    assert (
+
+        stats["positives"] + stats["negatives"]
+
+        == expected_rows
+    )
+
+    print(f"\n{name} POPULATION VERIFIED")
+
+    print("Rows:", stats["rows"])
+    print("Positives:", stats["positives"])
+    print("Negatives:", stats["negatives"])
+
+    return stats
+
+
+train_prepared = None
+validation_prepared = None
+scores = None
+parity_raw = None
+
+try:
+
+    print("\nPreparing full TRAIN dataset...")
+
+    train_prepared = prepare_features(
+
+        train_raw
+
+    ).persist(StorageLevel.DISK_ONLY)
+
+    train_stats = verify_population(
+
+        train_prepared,
+
+        "TRAIN",
+
+        EXPECTED_TRAIN_ROWS,
+
+        EXPECTED_TRAIN_POSITIVES
+    )
+
+    print("\nPreparing full VALIDATION dataset...")
+
+    validation_prepared = prepare_features(
+
+        validation_raw
+
+    ).persist(StorageLevel.DISK_ONLY)
+
+    validation_stats = verify_population(
+
+        validation_prepared,
+
+        "VALIDATION",
+
+        EXPECTED_VALIDATION_ROWS,
+
+        EXPECTED_VALIDATION_POSITIVES
+    )
+
+    feature_dimension = (
+
+        train_prepared
+
+        .select(FEATURE_COLUMN)
+
+        .first()[0].size
+    )
+
+    assert feature_dimension == int(
+        p["feature_dimension"]
+    )
+
+    assert (
+
+        validation_prepared
+
+        .select(FEATURE_COLUMN)
+
+        .first()[0].size
+
+        == feature_dimension
+    )
+
+    print("Feature dimension:", feature_dimension)
+
+
+    # ========================================================
+    # 6. Recalculate class weight using full TRAIN
+    # ========================================================
+
+    ratio = (
+
+        train_stats["negatives"]
+
+        / train_stats["positives"]
+    )
+
+    class_weights = {
+
+        "unweighted": 1.0,
+
+        "light": ratio ** 0.25,
+
+        "moderate": math.sqrt(ratio),
+
+        "balanced": ratio
+    }
+
+    positive_weight = class_weights[
+        CLASS_WEIGHTING
+    ]
+
+    print(
+        "Full training positive weight:",
+        positive_weight
+    )
+
+    verify_versions()
+
+
+    # ========================================================
+    # 7. Full XGBoost training
+    # ========================================================
+
+    with mlflow.start_run(
+
+        experiment_id=EXPERIMENT_ID,
+
+        run_name=RUN_NAME
+
+    ) as active_run:
+
+        full_run_id = active_run.info.run_id
+
+        mlflow.set_tags({
+
+            "model_family": "xgboost",
+
+            "experiment_stage":
+                "optuna_round2_full_candidate",
+
+            "candidate_complete": "false",
+
+            "sample_training": "false",
+
+            "smoke_test": "false",
+
+            "do_not_register_champion": "true"
+        })
+
+        mlflow.log_params({
+
+            **best_params,
+
+            "class_weighting": CLASS_WEIGHTING,
+
+            "scale_pos_weight": positive_weight,
+
+            "parent_run_id": PARENT_RUN_ID,
+
+            "optuna_parent_run_id": best_run.info.run_id,
+
+            "sample_fraction": 1.0,
+
+            "feature_source_table": FEATURE_TABLE,
+
+            "feature_source_version": 31,
+
+            "ground_truth_table": GROUND_TRUTH_TABLE,
+
+            "ground_truth_table_version": 3,
+
+            "temporal_split_table": SPLIT_TABLE,
+
+            "temporal_split_table_version": 0,
+
+            "feature_dimension": feature_dimension,
+
+            "num_workers": NUM_WORKERS,
+
+            "tree_method": "hist",
+
+            "random_state": SEED,
+
+            "min_precision": MIN_PRECISION,
+
+            "target_recall": TARGET_RECALL,
+
+            "decision_rule":
+                "positive_score >= selected_threshold"
+        })
+
+        estimator = SparkXGBClassifier(
+
+            features_col=FEATURE_COLUMN,
+
+            label_col=LABEL_COLUMN,
+
+            probability_col="probability",
+
+            prediction_col="prediction",
+
+            raw_prediction_col="rawPrediction",
+
+            num_workers=NUM_WORKERS,
+
+            enable_sparse_data_optim=SPARSE_OPTIMIZATION,
+
+            missing=MISSING_VALUE,
+
+            scale_pos_weight=positive_weight,
+
+            tree_method="hist",
+
+            random_state=SEED,
+
+            **best_params
+        )
+
+        print("\n=== FULL XGBOOST TRAINING STARTED ===")
+
+        fit_start = time.time()
+
+        full_model = estimator.fit(
             train_prepared
+        )
 
-            .select(FEATURE_COLUMN)
+        fit_minutes = (
 
-            .first()[0].size
+            time.time() - fit_start
+
+        ) / 60
+
+        print(
+            "Fit runtime (minutes):",
+            round(fit_minutes, 2)
+        )
+
+        train_prepared.unpersist()
+
+
+        # ====================================================
+        # 8. Score full validation dataset
+        # ====================================================
+
+        print("\nScoring full validation dataset...")
+
+        scores = (
+
+            full_model.transform(
+                validation_prepared
+            )
+
+            .select(
+
+                LABEL_COLUMN,
+
+                vector_to_array(
+
+                    F.col("probability")
+
+                )[1]
+
+                .cast("double")
+
+                .alias("score")
+            )
+
+            .persist(StorageLevel.DISK_ONLY)
+        )
+
+        # Collect only target labels and scalar scores.
+        # No identifiers or feature vectors collected.
+
+        score_pdf = (
+
+            scores
+
+            .limit(EXPECTED_VALIDATION_ROWS + 1)
+
+            .toPandas()
         )
 
         assert (
 
-            validation_prepared
+            len(score_pdf)
 
-            .select(FEATURE_COLUMN)
+            == EXPECTED_VALIDATION_ROWS
+        )
 
-            .first()[0].size
+        y_true = score_pdf[
+            LABEL_COLUMN
+        ].to_numpy()
 
-            == feature_dimension
+        y_score = score_pdf[
+            "score"
+        ].to_numpy()
+
+        assert np.isfinite(y_score).all()
+
+        assert (
+
+            (y_score >= 0)
+
+            & (y_score <= 1)
+
+        ).all()
+
+        assert np.isin(y_true, [0, 1]).all()
+
+        assert (
+
+            int(y_true.sum())
+
+            == EXPECTED_VALIDATION_POSITIVES
         )
 
         print(
-            "Feature vector dimension:",
-            feature_dimension
+
+            "Score range:",
+
+            float(y_score.min()),
+
+            float(y_score.max())
         )
 
-        imbalance_ratio = (
+        validation_prepared.unpersist()
 
-            train_stats["negatives"]
 
-            / train_stats["positives"]
+        # ====================================================
+        # 9. Ranking metrics
+        # ====================================================
+
+        evaluator = BinaryClassificationEvaluator(
+
+            labelCol=LABEL_COLUMN,
+
+            rawPredictionCol="score",
+
+            numBins=1000
         )
 
-        class_weights = {
+        pr_auc = evaluator.evaluate(
 
-            "unweighted": 1.0,
+            scores,
 
-            "light": imbalance_ratio ** 0.25,
+            {evaluator.metricName: "areaUnderPR"}
+        )
 
-            "moderate": math.sqrt(imbalance_ratio),
+        roc_auc = evaluator.evaluate(
 
-            "balanced": imbalance_ratio
-        }
+            scores,
 
-        print("\nClass weights:", class_weights)
+            {evaluator.metricName: "areaUnderROC"}
+        )
 
-
-        # ====================================================
-        # 5D. Seed promising configurations
-        # ====================================================
-
-        if not completed_runs:
-
-            queued_trials = [
-
-                {
-                    "max_depth": 8,
-                    "n_estimators": 150,
-                    "learning_rate": 0.08,
-                    "min_child_weight": 5,
-                    "subsample": 0.85,
-                    "colsample_bytree": 0.85,
-                    "gamma": 0.1,
-                    "reg_alpha": 0.1,
-                    "reg_lambda": 5.0,
-                    "class_weighting": "unweighted"
-                },
-
-                {
-                    "max_depth": 10,
-                    "n_estimators": 200,
-                    "learning_rate": 0.05,
-                    "min_child_weight": 10,
-                    "subsample": 0.8,
-                    "colsample_bytree": 0.8,
-                    "gamma": 0.5,
-                    "reg_alpha": 0.5,
-                    "reg_lambda": 10.0,
-                    "class_weighting": "light"
-                },
-
-                {
-                    "max_depth": 8,
-                    "n_estimators": 300,
-                    "learning_rate": 0.04,
-                    "min_child_weight": 5,
-                    "subsample": 0.9,
-                    "colsample_bytree": 0.9,
-                    "gamma": 0.0,
-                    "reg_alpha": 0.1,
-                    "reg_lambda": 5.0,
-                    "class_weighting": "moderate"
-                },
-
-                {
-                    "max_depth": 12,
-                    "n_estimators": 150,
-                    "learning_rate": 0.08,
-                    "min_child_weight": 15,
-                    "subsample": 0.75,
-                    "colsample_bytree": 0.75,
-                    "gamma": 1.0,
-                    "reg_alpha": 1.0,
-                    "reg_lambda": 15.0,
-                    "class_weighting": "unweighted"
-                }
-            ]
-
-            for params in queued_trials:
-
-                study.enqueue_trial(params)
+        scores.unpersist()
 
 
         # ====================================================
-        # 6. Optuna objective
+        # 10. Exact threshold optimization
+        # Evaluate every distinct score threshold
         # ====================================================
 
-        def objective(trial):
+        print("\nEvaluating exact classification thresholds...")
 
-            trial_start = time.time()
+        order = np.argsort(
 
-            params = {}
+            -y_score,
 
-            for name, distribution in (
-                distributions.items()
-            ):
+            kind="stable"
+        )
 
-                if isinstance(
-                    distribution,
-                    IntDistribution
-                ):
+        sorted_scores = y_score[order]
 
-                    params[name] = trial.suggest_int(
+        sorted_labels = y_true[order].astype(
+            np.int64
+        )
 
-                        name,
+        # End position of each distinct score group.
+        # Equal scores remain together.
 
-                        distribution.low,
+        ends = np.r_[
 
-                        distribution.high,
+            np.flatnonzero(
 
-                        step=distribution.step
-                    )
+                sorted_scores[:-1]
 
-                elif isinstance(
-                    distribution,
-                    FloatDistribution
-                ):
+                != sorted_scores[1:]
+            ),
 
-                    params[name] = trial.suggest_float(
+            len(sorted_scores) - 1
+        ]
 
-                        name,
+        thresholds = sorted_scores[ends]
 
-                        distribution.low,
+        predicted_count = ends + 1
 
-                        distribution.high,
+        tp = np.cumsum(sorted_labels)[ends]
 
-                        log=distribution.log
-                    )
+        fp = predicted_count - tp
 
-                else:
+        fn = EXPECTED_VALIDATION_POSITIVES - tp
 
-                    params[name] = trial.suggest_categorical(
+        tn = (
 
-                        name,
+            EXPECTED_VALIDATION_ROWS
 
-                        list(distribution.choices)
-                    )
+            - EXPECTED_VALIDATION_POSITIVES
 
-            weighting = params["class_weighting"]
+            - fp
+        )
 
-            positive_weight = class_weights[weighting]
+        precision = tp / predicted_count
 
-            estimator_params = {
+        recall = tp / EXPECTED_VALIDATION_POSITIVES
 
-                key: value
+        f1 = np.divide(
 
-                for key, value in params.items()
+            2 * precision * recall,
 
-                if key != "class_weighting"
+            precision + recall,
+
+            out=np.zeros_like(precision),
+
+            where=(precision + recall) > 0
+        )
+
+        f2 = np.divide(
+
+            5 * precision * recall,
+
+            4 * precision + recall,
+
+            out=np.zeros_like(precision),
+
+            where=(4 * precision + recall) > 0
+        )
+
+        predicted_pct = (
+
+            100 * predicted_count
+
+            / EXPECTED_VALIDATION_ROWS
+        )
+
+        print(
+
+            "Distinct non-empty threshold configurations:",
+
+            len(thresholds)
+        )
+
+
+        def choose_index(indices, ranking):
+
+            if len(indices) == 0:
+
+                return None
+
+            if ranking == "f2":
+
+                order = np.lexsort((
+
+                    precision[indices],
+
+                    recall[indices],
+
+                    f2[indices]
+                ))
+
+            elif ranking == "recall":
+
+                order = np.lexsort((
+
+                    precision[indices],
+
+                    f2[indices],
+
+                    recall[indices]
+                ))
+
+            else:
+
+                order = np.lexsort((
+
+                    recall[indices],
+
+                    f2[indices],
+
+                    precision[indices]
+                ))
+
+            return int(indices[order[-1]])
+
+
+        def result_at(i):
+
+            if i is None:
+
+                return {"constraint_met": False}
+
+            return {
+
+                "constraint_met": True,
+
+                "threshold": float(thresholds[i]),
+
+                "precision": float(precision[i]),
+
+                "recall": float(recall[i]),
+
+                "f1": float(f1[i]),
+
+                "f2": float(f2[i]),
+
+                "tp": int(tp[i]),
+
+                "fp": int(fp[i]),
+
+                "fn": int(fn[i]),
+
+                "tn": int(tn[i]),
+
+                "accuracy": float(
+
+                    (tp[i] + tn[i])
+
+                    / EXPECTED_VALIDATION_ROWS
+                ),
+
+                "false_negative_rate": float(
+
+                    fn[i]
+
+                    / EXPECTED_VALIDATION_POSITIVES
+                ),
+
+                "predicted_churn": int(
+
+                    predicted_count[i]
+                ),
+
+                "predicted_churn_pct": float(
+
+                    predicted_pct[i]
+                )
             }
 
-            trial_scores = None
 
-            print("\n" + "=" * 70)
+        eligible = np.flatnonzero(
 
-            print("Starting Optuna trial:", trial.number)
-
-            print("Parameters:", params)
-
-            print("Positive class weight:", positive_weight)
-
-            verify_versions()
-
-            try:
-
-                with mlflow.start_run(
-
-                    experiment_id=EXPERIMENT_ID,
-
-                    run_name=(
-                        "mrt_xgb_round2_3m_sample25_"
-                        f"trial_{trial.number:02d}"
-                    )
-
-                ) as active_run:
-
-                    mlflow.set_tags({
-
-                        "model_family": "xgboost",
-
-                        "experiment_stage":
-                            "optuna_round2_tuning",
-
-                        "xgb_round2_study_id": STUDY_ID,
-
-                        "trial_complete": "false",
-
-                        "sample_training": "true",
-
-                        "smoke_test": "false",
-
-                        "do_not_register_champion": "true"
-                    })
-
-                    mlflow.log_params({
-
-                        **params,
-
-                        "study_trial_number": trial.number,
-
-                        "parent_run_id": PARENT_RUN_ID,
-
-                        "sample_fraction": SAMPLE_FRACTION,
-
-                        "feature_source_version": 31,
-
-                        "ground_truth_table_version": 3,
-
-                        "temporal_split_table_version": 0,
-
-                        "scale_pos_weight": positive_weight,
-
-                        "num_workers": NUM_WORKERS,
-
-                        "tree_method": "hist",
-
-                        "random_state": SEED,
-
-                        "min_precision": MIN_PRECISION,
-
-                        "target_recall": TARGET_RECALL,
-
-                        "train_sample_rows":
-                            train_stats["rows"],
-
-                        "validation_sample_rows":
-                            validation_stats["rows"],
-
-                        "train_sample_positives":
-                            train_stats["positives"],
-
-                        "validation_sample_positives":
-                            validation_stats["positives"],
-
-                        "feature_dimension": feature_dimension
-                    })
-
-                    estimator = SparkXGBClassifier(
-
-                        features_col=FEATURE_COLUMN,
-
-                        label_col=LABEL_COLUMN,
-
-                        probability_col="probability",
-
-                        prediction_col="prediction",
-
-                        raw_prediction_col="rawPrediction",
-
-                        num_workers=NUM_WORKERS,
-
-                        enable_sparse_data_optim=(
-                            SPARSE_OPTIMIZATION
-                        ),
-
-                        missing=MISSING_VALUE,
-
-                        scale_pos_weight=positive_weight,
-
-                        tree_method="hist",
-
-                        random_state=SEED,
-
-                        **estimator_params
-                    )
-
-                    fit_start = time.time()
-
-                    model = estimator.fit(
-                        train_prepared
-                    )
-
-                    fit_minutes = (
-
-                        time.time() - fit_start
-
-                    ) / 60
-
-                    print(
-                        "Fit runtime:",
-                        round(fit_minutes, 2),
-                        "minutes"
-                    )
-
-
-                    # ========================================
-                    # Score validation sample
-                    # ========================================
-
-                    trial_scores = (
-
-                        model.transform(
-                            validation_prepared
-                        )
-
-                        .select(
-
-                            LABEL_COLUMN,
-
-                            vector_to_array(
-                                F.col("probability")
-                            )[1]
-
-                            .cast("double")
-
-                            .alias("score")
-                        )
-
-                        .persist(StorageLevel.DISK_ONLY)
-                    )
-
-                    # Collect only labels and scalar scores.
-                    # Never collect account IDs or feature vectors.
-
-                    score_pdf = (
-
-                        trial_scores
-
-                        .limit(500001)
-
-                        .toPandas()
-                    )
-
-                    assert len(score_pdf) <= 500000
-
-                    assert (
-
-                        len(score_pdf)
-
-                        == validation_stats["rows"]
-                    )
-
-                    y_true = score_pdf[
-                        LABEL_COLUMN
-                    ].to_numpy()
-
-                    y_score = score_pdf[
-                        "score"
-                    ].to_numpy()
-
-                    assert np.isfinite(y_score).all()
-
-                    assert (
-
-                        (y_score >= 0)
-
-                        & (y_score <= 1)
-
-                    ).all()
-
-                    assert np.isin(
-                        y_true, [0, 1]
-                    ).all()
-
-                    assert (
-
-                        int(y_true.sum())
-
-                        == validation_stats["positives"]
-                    )
-
-
-                    # ========================================
-                    # Ranking metrics
-                    # ========================================
-
-                    evaluator = BinaryClassificationEvaluator(
-
-                        labelCol=LABEL_COLUMN,
-
-                        rawPredictionCol="score",
-
-                        numBins=1000
-                    )
-
-                    pr_auc = evaluator.evaluate(
-
-                        trial_scores,
-
-                        {
-                            evaluator.metricName:
-                                "areaUnderPR"
-                        }
-                    )
-
-                    roc_auc = evaluator.evaluate(
-
-                        trial_scores,
-
-                        {
-                            evaluator.metricName:
-                                "areaUnderROC"
-                        }
-                    )
-
-
-                    # ========================================
-                    # Exact threshold optimization
-                    # ========================================
-
-                    precision, recall, thresholds = (
-
-                        precision_recall_curve(
-
-                            y_true,
-
-                            y_score
-                        )
-                    )
-
-                    precision = precision[:-1]
-
-                    recall = recall[:-1]
-
-                    denominator = (
-
-                        4 * precision + recall
-                    )
-
-                    f2 = np.divide(
-
-                        5 * precision * recall,
-
-                        denominator,
-
-                        out=np.zeros_like(denominator),
-
-                        where=denominator > 0
-                    )
-
-                    eligible_indices = np.flatnonzero(
-
-                        precision >= MIN_PRECISION
-                    )
-
-                    constraint_met = (
-
-                        eligible_indices.size > 0
-                    )
-
-                    if constraint_met:
-
-                        ordering = np.lexsort((
-
-                            precision[eligible_indices],
-
-                            recall[eligible_indices],
-
-                            f2[eligible_indices]
-                        ))
-
-                        best_index = int(
-
-                            eligible_indices[ordering[-1]]
-                        )
-
-                        # Every feasible trial ranks above
-                        # every infeasible trial.
-
-                        objective_value = (
-
-                            1.0 + float(f2[best_index])
-                        )
-
-                    else:
-
-                        penalized_f2 = (
-
-                            f2
-
-                            * np.minimum(
-
-                                precision / MIN_PRECISION,
-
-                                1.0
-                            )
-                        )
-
-                        best_index = int(
-
-                            np.argmax(penalized_f2)
-                        )
-
-                        objective_value = float(
-
-                            penalized_f2[best_index]
-                        )
-
-                    threshold = float(
-
-                        thresholds[best_index]
-                    )
-
-                    predicted = (
-
-                        y_score >= threshold
-
-                    ).astype(int)
-
-                    tp = int(np.sum(
-
-                        (predicted == 1)
-
-                        & (y_true == 1)
-                    ))
-
-                    fp = int(np.sum(
-
-                        (predicted == 1)
-
-                        & (y_true == 0)
-                    ))
-
-                    fn = int(np.sum(
-
-                        (predicted == 0)
-
-                        & (y_true == 1)
-                    ))
-
-                    tn = int(np.sum(
-
-                        (predicted == 0)
-
-                        & (y_true == 0)
-                    ))
-
-                    assert (
-
-                        tp + fp + fn + tn
-
-                        == validation_stats["rows"]
-                    )
-
-                    selected_precision = (
-
-                        tp / (tp + fp)
-
-                        if tp + fp else 0.0
-                    )
-
-                    selected_recall = (
-
-                        tp / (tp + fn)
-                    )
-
-                    selected_f1 = (
-
-                        2 * selected_precision
-                        * selected_recall
-
-                        / (
-                            selected_precision
-                            + selected_recall
-                        )
-
-                        if (
-                            selected_precision
-                            + selected_recall
-                        ) else 0.0
-                    )
-
-                    selected_f2 = float(f2[best_index])
-
-
-                    # ========================================
-                    # Recall-focused scenarios
-                    # ========================================
-
-                    scenario_results = []
-
-                    for floor in [
-
-                        0.50, 0.60, 0.70, 0.80, 0.90
-                    ]:
-
-                        indices = np.flatnonzero(
-
-                            precision >= floor
-                        )
-
-                        if indices.size == 0:
-
-                            scenario_results.append({
-
-                                "minimum_precision": floor,
-
-                                "constraint_met": False
-                            })
-
-                            continue
-
-                        order = np.lexsort((
-
-                            precision[indices],
-
-                            f2[indices],
-
-                            recall[indices]
-                        ))
-
-                        i = int(indices[order[-1]])
-
-                        scenario_results.append({
-
-                            "minimum_precision": floor,
-
-                            "constraint_met": True,
-
-                            "threshold": float(
-                                thresholds[i]
-                            ),
-
-                            "precision": float(
-                                precision[i]
-                            ),
-
-                            "recall": float(recall[i]),
-
-                            "f2": float(f2[i])
-                        })
-
-                    max_recall_at_precision60 = (
-
-                        float(np.max(
-
-                            recall[eligible_indices]
-                        ))
-
-                        if constraint_met else 0.0
-                    )
-
-
-                    # ========================================
-                    # Persist every completed trial
-                    # ========================================
-
-                    metrics = {
-
-                        "pr_auc": float(pr_auc),
-
-                        "roc_auc": float(roc_auc),
-
-                        "precision": selected_precision,
-
-                        "recall": selected_recall,
-
-                        "f1": selected_f1,
-
-                        "f2": selected_f2,
-
-                        "best_threshold": threshold,
-
-                        "confusion_tp": tp,
-
-                        "confusion_fp": fp,
-
-                        "confusion_fn": fn,
-
-                        "confusion_tn": tn,
-
-                        "max_recall_at_precision60":
-                            max_recall_at_precision60,
-
-                        "predicted_churn_pct": (
-
-                            100 * (tp + fp)
-
-                            / len(y_true)
-                        ),
-
-                        "optuna_objective": objective_value,
-
-                        "fit_minutes": fit_minutes,
-
-                        "runtime_minutes": (
-
-                            time.time() - trial_start
-
-                        ) / 60
-                    }
-
-                    mlflow.log_metrics(metrics)
-
-                    mlflow.log_param(
-
-                        "precision_constraint_met",
-
-                        str(constraint_met).lower()
-                    )
-
-                    mlflow.log_dict(
-
-                        {
-                            "precision_floor_scenarios":
-                                scenario_results
-                        },
-
-                        "recall_scenarios.json"
-                    )
-
-                    verify_versions()
-
-                    mlflow.set_tag(
-
-                        "trial_complete",
-
-                        "true"
-                    )
-
-                    print(
-                        "Completed trial:",
-                        trial.number
-                    )
-
-                    print(
-                        "Run ID:",
-                        active_run.info.run_id
-                    )
-
-                    print("Precision:", selected_precision)
-
-                    print("Recall:", selected_recall)
-
-                    print("F2:", selected_f2)
-
-                    print("PR-AUC:", pr_auc)
-
-                    print("ROC-AUC:", roc_auc)
-
-                    print("False negatives:", fn)
-
-                    print("False positives:", fp)
-
-                    print(
-                        "Precision constraint met:",
-                        constraint_met
-                    )
-
-                    print(
-                        "Maximum recall at 60% precision:",
-                        max_recall_at_precision60
-                    )
-
-                    return objective_value
-
-            finally:
-
-                if trial_scores is not None:
-
-                    trial_scores.unpersist()
-
-
-        # ====================================================
-        # 7. Run Optuna sequentially
-        # ====================================================
-
-        print("\n" + "=" * 70)
-
-        print("OPTUNA ROUND-2 TRAINING STARTED")
-
-        print("=" * 70)
-
-        study.optimize(
-
-            objective,
-
-            n_trials=remaining_trials,
-
-            timeout=TIMEOUT_SECONDS,
-
-            n_jobs=1,
-
-            gc_after_trial=True
+            precision >= MIN_PRECISION
         )
 
-    finally:
+        precision_constraint_met = len(eligible) > 0
 
-        if train_prepared is not None:
+        if precision_constraint_met:
 
-            train_prepared.unpersist()
+            best_index = choose_index(
 
-        if validation_prepared is not None:
+                eligible,
 
-            validation_prepared.unpersist()
+                "f2"
+            )
+
+        else:
+
+            print(
+                "WARNING: Precision target not met."
+            )
+
+            best_index = int(
+
+                np.argmax(f2)
+            )
+
+        selected = result_at(best_index)
+
+        selected["constraint_met"] = (
+
+            precision_constraint_met
+        )
 
 
-# ============================================================
-# 8. Retrieve all successfully completed trials
-# ============================================================
+        # ====================================================
+        # 11. Save recall-focused and capacity scenarios
+        # ====================================================
 
-final_runs = client.search_runs(
+        precision_scenarios = []
 
-    experiment_ids=[EXPERIMENT_ID],
+        for floor in [
 
-    filter_string=(
+            0.99, 0.95, 0.90, 0.80,
 
-        f"tags.xgb_round2_study_id = '{STUDY_ID}'"
+            0.70, 0.60, 0.50, 0.40,
 
-        " AND tags.trial_complete = 'true'"
+            0.30, 0.20, 0.10
+        ]:
 
-        " AND attributes.status = 'FINISHED'"
-    ),
+            indices = np.flatnonzero(
 
-    max_results=100
-)
+                precision >= floor
+            )
 
-assert final_runs, "No completed Optuna trials found"
+            i = choose_index(
 
-results = []
+                indices,
 
-for run in final_runs:
+                "recall"
+            )
 
-    results.append({
+            precision_scenarios.append({
 
-        "trial": int(
-            run.data.params["study_trial_number"]
-        ),
+                "minimum_precision": floor,
 
-        "run_id": run.info.run_id,
+                **result_at(i)
+            })
 
-        **{
+        recall_scenarios = []
 
-            key: run.data.params.get(key)
+        for target in [
 
-            for key in distributions
-        },
+            0.50, 0.60, 0.70,
 
-        "scale_pos_weight": float(
-            run.data.params["scale_pos_weight"]
-        ),
+            0.80, 0.90, 0.95
+        ]:
 
-        "precision_constraint_met": (
+            indices = np.flatnonzero(
 
-            run.data.params.get(
+                recall >= target
+            )
 
-                "precision_constraint_met", ""
+            i = choose_index(
 
-            ).lower() == "true"
-        ),
+                indices,
 
-        **run.data.metrics
-    })
+                "precision"
+            )
 
-xgb_round2_results_df = pd.DataFrame(
-    results
-)
+            recall_scenarios.append({
 
-xgb_round2_results_df = (
+                "target_recall": target,
 
-    xgb_round2_results_df.sort_values(
+                **result_at(i)
+            })
 
-        [
+        capacity_scenarios = []
 
-            "precision_constraint_met",
+        for capacity in [
 
-            "optuna_objective",
+            1, 2, 3, 5, 10, 15, 20
+        ]:
 
-            "recall",
+            indices = np.flatnonzero(
 
-            "pr_auc"
-        ],
+                predicted_pct <= capacity
+            )
 
-        ascending=False
+            i = choose_index(
+
+                indices,
+
+                "recall"
+            )
+
+            capacity_scenarios.append({
+
+                "campaign_capacity_pct": capacity,
+
+                **result_at(i)
+            })
+
+        benchmark_indices = np.flatnonzero(
+
+            (precision >= MIN_PRECISION)
+
+            & (recall >= TARGET_RECALL)
+
+            & (f2 >= TARGET_F2)
+        )
+
+        benchmark_met = (
+
+            len(benchmark_indices) > 0
+
+            and pr_auc >= TARGET_PR_AUC
+        )
+
+        max_recall_at_precision60 = (
+
+            float(np.max(recall[eligible]))
+
+            if precision_constraint_met else 0.0
+        )
+
+
+        # ====================================================
+        # 12. Log full candidate metrics
+        # ====================================================
+
+        final_metrics = {
+
+            "pr_auc": float(pr_auc),
+
+            "roc_auc": float(roc_auc),
+
+            "precision": selected["precision"],
+
+            "recall": selected["recall"],
+
+            "f1": selected["f1"],
+
+            "f2": selected["f2"],
+
+            "accuracy": selected["accuracy"],
+
+            "best_threshold": selected["threshold"],
+
+            "confusion_tp": selected["tp"],
+
+            "confusion_fp": selected["fp"],
+
+            "confusion_fn": selected["fn"],
+
+            "confusion_tn": selected["tn"],
+
+            "false_negative_rate":
+
+                selected["false_negative_rate"],
+
+            "predicted_churn_pct":
+
+                selected["predicted_churn_pct"],
+
+            "max_recall_at_precision60":
+
+                max_recall_at_precision60,
+
+            "train_row_count": EXPECTED_TRAIN_ROWS,
+
+            "train_positive_count":
+
+                EXPECTED_TRAIN_POSITIVES,
+
+            "validation_row_count":
+
+                EXPECTED_VALIDATION_ROWS,
+
+            "validation_positive_count":
+
+                EXPECTED_VALIDATION_POSITIVES,
+
+            "final_feature_vector_dimension":
+
+                feature_dimension,
+
+            "fit_minutes": fit_minutes
+        }
+
+        mlflow.log_metrics(final_metrics)
+
+        mlflow.log_params({
+
+            "selected_threshold":
+
+                selected["threshold"],
+
+            "precision_constraint_met":
+
+                str(precision_constraint_met).lower(),
+
+            "benchmark_met":
+
+                str(benchmark_met).lower(),
+
+            "threshold_configurations":
+
+                len(thresholds)
+        })
+
+        mlflow.log_dict(
+
+            {
+
+                "selected_configuration": selected,
+
+                "precision_floor_scenarios":
+
+                    precision_scenarios,
+
+                "recall_target_scenarios":
+
+                    recall_scenarios,
+
+                "campaign_capacity_scenarios":
+
+                    capacity_scenarios,
+
+                "benchmark_met": bool(benchmark_met)
+            },
+
+            "threshold_scenarios.json"
+        )
+
+
+        # ====================================================
+        # 13. Save full model pipeline
+        # ====================================================
+
+        print("\nSaving full XGBoost candidate...")
+
+        final_pipeline = PipelineModel(
+
+            stages=[
+
+                *preprocessor.stages,
+
+                full_model
+            ]
+        )
+
+        model_info = mlflow.spark.log_model(
+
+            final_pipeline,
+
+            artifact_path="xgb_round2_full_pipeline",
+
+            pip_requirements=[
+
+                "pyspark==4.1.0",
+
+                f"mlflow=={mlflow.__version__}",
+
+                f"xgboost=={xgboost.__version__}",
+
+                f"numpy=={np.__version__}",
+
+                f"pandas=={pd.__version__}",
+
+                f"pyarrow=={pyarrow.__version__}"
+            ]
+        )
+
+        loaded_model = mlflow.spark.load_model(
+
+            model_info.model_uri
+        )
+
+
+        # ====================================================
+        # 14. Verify saved model scoring parity
+        # ====================================================
+
+        print("\nVerifying saved model predictions...")
+
+        parity_raw = (
+
+            validation_raw
+
+            .drop(
+
+                LABEL_COLUMN,
+
+                "_evaluation_split"
+            )
+
+            .orderBy(*KEY_COLUMNS)
+
+            .limit(32)
+
+            .persist(StorageLevel.DISK_ONLY)
+        )
+
+        assert parity_raw.count() == 32
+
+        original_scores = (
+
+            final_pipeline.transform(parity_raw)
+
+            .select(
+
+                *KEY_COLUMNS,
+
+                vector_to_array(
+
+                    F.col("probability")
+
+                )[1].alias("original_score")
+            )
+        )
+
+        loaded_scores = (
+
+            loaded_model.transform(parity_raw)
+
+            .select(
+
+                *KEY_COLUMNS,
+
+                vector_to_array(
+
+                    F.col("probability")
+
+                )[1].alias("loaded_score")
+            )
+        )
+
+        parity = (
+
+            original_scores
+
+            .join(
+
+                loaded_scores,
+
+                KEY_COLUMNS,
+
+                "inner"
+            )
+
+            .withColumn(
+
+                "difference",
+
+                F.abs(
+
+                    F.col("original_score")
+
+                    - F.col("loaded_score")
+                )
+            )
+
+            .agg(
+
+                F.count("*").alias("rows"),
+
+                F.count("difference").alias("valid_rows"),
+
+                F.max("difference").alias("max_difference"),
+
+                F.sum(
+
+                    F.when(
+
+                        F.isnan("difference"),
+
+                        1
+
+                    ).otherwise(0)
+
+                ).alias("nan_rows")
+            )
+
+            .first()
+        )
+
+        assert parity["rows"] == 32
+
+        assert parity["valid_rows"] == 32
+
+        assert parity["nan_rows"] == 0
+
+        assert parity["max_difference"] <= 1e-6
+
+        print("Saved model verification: PASSED")
+
+        verify_versions()
+
+        mlflow.log_param(
+
+            "candidate_model_uri",
+
+            model_info.model_uri
+        )
+
+        mlflow.log_metric(
+
+            "total_runtime_minutes",
+
+            (time.time() - start_time) / 60
+        )
+
+        mlflow.set_tag(
+
+            "candidate_complete",
+
+            "true"
+        )
+
+
+    # ========================================================
+    # 15. Final output
+    # ========================================================
+
+    xgb_round2_full_candidate_df = pd.DataFrame([{
+
+        "model": "XGBoost Round-2 Full",
+
+        "run_id": full_run_id,
+
+        **best_params,
+
+        "class_weighting": CLASS_WEIGHTING,
+
+        "scale_pos_weight": positive_weight,
+
+        **final_metrics,
+
+        "precision_constraint_met":
+
+            precision_constraint_met,
+
+        "benchmark_met": benchmark_met,
+
+        "model_uri": model_info.model_uri
+    }])
+
+    print("\n" + "=" * 70)
+
+    print("XGBOOST ROUND-2 FULL CANDIDATE COMPLETED")
+
+    print("=" * 70)
+
+    print("Run ID:", full_run_id)
+
+    print("Model URI:", model_info.model_uri)
+
+    print("\n=== FINAL METRICS ===")
+
+    for key, value in final_metrics.items():
+
+        print(key, ":", value)
+
+    print("\nBenchmark achieved:", benchmark_met)
+
+    print("Models registered: 0")
+
+    print(
+
+        "Total runtime (minutes):",
+
+        round((time.time() - start_time) / 60, 2)
     )
 
-    .reset_index(drop=True)
-)
+    print("\n=== FULL CANDIDATE RESULTS ===")
 
-display(xgb_round2_results_df)
+    display(xgb_round2_full_candidate_df)
 
-best = xgb_round2_results_df.iloc[0]
+    print("\n=== MAXIMUM RECALL BY PRECISION FLOOR ===")
 
-print("\n" + "=" * 70)
-
-print("XGBOOST OPTUNA ROUND 2 COMPLETED")
-
-print("=" * 70)
-
-print("Completed trials:", len(final_runs))
-
-print("Recovered trials:", len(completed_runs))
-
-print("Best trial run ID:", best["run_id"])
-
-print("\n=== BEST PARAMETERS ===")
-
-for key in distributions:
-
-    print(key, ":", best[key])
-
-print("Scale positive weight:", best["scale_pos_weight"])
-
-print("\n=== BEST METRICS ===")
-
-for key in [
-
-    "best_threshold",
-
-    "precision",
-
-    "recall",
-
-    "f1",
-
-    "f2",
-
-    "pr_auc",
-
-    "roc_auc",
-
-    "confusion_tp",
-
-    "confusion_fp",
-
-    "confusion_fn",
-
-    "max_recall_at_precision60",
-
-    "precision_constraint_met"
-]:
-
-    print(key, ":", best[key])
-
-print(
-
-    "Benchmark achieved:",
-
-    bool(
-
-        best["precision"] >= MIN_PRECISION
-
-        and best["recall"] >= TARGET_RECALL
-
-        and best["f2"] >= TARGET_F2
-
-        and best["pr_auc"] >= 0.60
+    display(
+        pd.DataFrame(precision_scenarios)
     )
-)
 
-print("Models registered: 0")
+    print("\n=== MAXIMUM PRECISION BY RECALL TARGET ===")
 
-print(
+    display(
+        pd.DataFrame(recall_scenarios)
+    )
 
-    "Total runtime (minutes):",
+    print("\n=== CAMPAIGN CAPACITY SCENARIOS ===")
 
-    round((time.time() - start_time) / 60, 2)
-)
+    display(
+        pd.DataFrame(capacity_scenarios)
+    )
+
+finally:
+
+    for cached_df in [
+
+        train_prepared,
+
+        validation_prepared,
+
+        scores,
+
+        parity_raw
+
+    ]:
+
+        if cached_df is not None:
+
+            cached_df.unpersist()
