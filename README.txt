@@ -1,11 +1,11 @@
-# CELL 49
-# Temporal split and feature leakage precheck
-# Read-only execution
-# No retraining / no registration / no scoring
+# CELL 49B
+# Corrected pipeline input and leakage precheck
+# No model retraining
+# No TEST scoring
+# No table writes
 
 import time
 import re
-import calendar
 import mlflow
 import mlflow.spark
 
@@ -16,224 +16,408 @@ start_time = time.time()
 
 client = MlflowClient()
 
-SELECTED_RUN_ID = "b9fdb8070a684c5ca0a6104297cb3fa6"
+RUN_ID = "b9fdb8070a684c5ca0a6104297cb3fa6"
 
 MODEL_URI = (
-    f"runs:/{SELECTED_RUN_ID}/rf_optuna_full_pipeline"
+    f"runs:/{RUN_ID}/rf_optuna_full_pipeline"
 )
 
-KEY_COLUMNS = ["account_id", "as_of_date"]
+run = client.get_run(RUN_ID)
 
-TARGET_COLUMN = "target_churn_3m"
-
-run = client.get_run(SELECTED_RUN_ID)
 params = run.data.params
 
 FEATURE_TABLE = params["feature_source_table"]
-GROUND_TRUTH_TABLE = params["ground_truth_table"]
+
 SPLIT_TABLE = params["temporal_split_table"]
 
+GROUND_TRUTH_TABLE = params["ground_truth_table"]
+
 EXPECTED_VERSIONS = {
+
     FEATURE_TABLE: 31,
-    GROUND_TRUTH_TABLE: 3,
-    SPLIT_TABLE: 0
+
+    SPLIT_TABLE: 0,
+
+    GROUND_TRUTH_TABLE: 3
 }
 
 # --------------------------------------------------
-# 1. Verify current dataset versions
+# 1. Verify dataset versions
 # --------------------------------------------------
 
-def get_current_version(table_name):
+for table_name, expected in EXPECTED_VERSIONS.items():
 
-    return int(
+    current = int(
+
         spark.sql(
             f"DESCRIBE HISTORY {table_name} LIMIT 1"
         ).first()["version"]
     )
 
-
-print("=== CURRENT DATASET VERSION VERIFICATION ===")
-
-for table_name, expected in EXPECTED_VERSIONS.items():
-
-    current = get_current_version(table_name)
-
-    print("\nTable:", table_name)
-    print("Expected version:", expected)
-    print("Current version:", current)
-
     assert current == expected, (
-        f"Dataset version changed: {table_name}"
+        f"Dataset version mismatch: {table_name}"
     )
 
-    print("Verification: PASSED")
+    print(
+        table_name,
+        "| Version:",
+        current,
+        "| PASSED"
+    )
 
 # --------------------------------------------------
-# 2. Read source schemas
+# 2. Load saved pipeline
 # --------------------------------------------------
+
+selected_pipeline = mlflow.spark.load_model(
+    MODEL_URI
+)
+
+assert len(selected_pipeline.stages) == 6
+
+estimator = selected_pipeline.stages[-1]
+
+assert estimator.numFeatures == 546
+
+print("\nSaved pipeline loading: PASSED")
 
 features = spark.read.table(FEATURE_TABLE)
 
-ground_truth = spark.read.table(GROUND_TRUTH_TABLE)
+# --------------------------------------------------
+# 3. Remove outcome and target columns from input
+# --------------------------------------------------
 
-temporal_split = spark.read.table(SPLIT_TABLE)
+excluded_columns = [
 
-for df in [features, ground_truth, temporal_split]:
+    name for name in features.columns
 
-    assert all(
-        key in df.columns for key in KEY_COLUMNS
+    if (
+
+        name.lower().startswith("target_")
+
+        or name.lower().startswith("label_")
+
+        or name.lower() == "label"
+
+        or name.lower() in {
+            "_evaluation_split",
+            "_split_label",
+            "split_type"
+        }
     )
-
-assert TARGET_COLUMN in ground_truth.columns
-
-print("\n=== SOURCE SCHEMA VERIFICATION ===")
-
-print("Feature table columns:", len(features.columns))
-print("Ground truth columns:", len(ground_truth.columns))
-print("Temporal split columns:", temporal_split.columns)
-
-# --------------------------------------------------
-# 3. Resolve 3-month temporal split
-# --------------------------------------------------
-
-split_candidates = [
-    "split_name_3m",
-    "split_3m",
-    "split_assignment_3m",
-    "split_name",
-    "split",
-    "split_assignment",
-    "dataset_split",
-    "split_type",
-    "dataset_split_name",
-    "temporal_split",
-    "temporal_split_name"
 ]
 
-horizon_candidates = [
-    "horizon_months",
-    "prediction_horizon_months",
-    "target_horizon_months",
-    "prediction_horizon",
-    "horizon",
-    "target_column"
-]
+raw_features = features.drop(*excluded_columns)
 
-split_column = next(
-    (
-        col for col in split_candidates
-        if col in temporal_split.columns
-    ),
-    None
-)
+print("\nExcluded target/split columns:")
 
-horizon_column = next(
-    (
-        col for col in horizon_candidates
-        if col in temporal_split.columns
-    ),
-    None
-)
+print(excluded_columns)
 
-assert split_column is not None, (
-    "Temporal split column not found"
-)
+# Empty dataframe for schema-only verification
 
-split_assignment = temporal_split
+probe = raw_features.limit(0)
 
-if horizon_column is not None:
+raw_columns = set(probe.columns)
 
-    normalized_horizon = F.regexp_replace(
-        F.lower(
-            F.trim(
-                F.col(horizon_column).cast("string")
-            )
-        ),
-        "[ _-]",
-        ""
-    )
+all_stage_details = []
 
-    split_assignment = split_assignment.filter(
-        normalized_horizon.isin(
-            "3",
-            "3.0",
-            "3m",
-            "3month",
-            "3months",
-            "targetchurn3m"
-        )
-    )
+declared_raw_inputs = set()
 
-split_assignment = split_assignment.select(
-
-    F.col("account_id"),
-
-    F.to_date("as_of_date").alias("as_of_date"),
-
-    F.upper(
-        F.trim(F.col(split_column).cast("string"))
-    ).alias("_evaluation_split")
-)
-
-print("\n=== TEMPORAL SPLIT IDENTIFICATION ===")
-
-print("Split column:", split_column)
-print("Horizon column:", horizon_column)
+generated_columns = set()
 
 # --------------------------------------------------
-# 4. Inspect temporal snapshot assignments
+# 4. Apply pipeline stages in correct sequence
 # --------------------------------------------------
 
-snapshot_summary = (
+for index, stage in enumerate(
 
-    split_assignment
+    selected_pipeline.stages
+):
 
-    .groupBy(
-        "_evaluation_split",
-        "as_of_date"
+    stage_name = stage.__class__.__name__
+
+    stage_params = {
+
+        param.name: value
+
+        for param, value
+        in stage.extractParamMap().items()
+    }
+
+    columns_before = set(probe.columns)
+
+    inputs = []
+
+    # Handle single-input and multi-input stages
+
+    for key in ["inputCol", "featuresCol"]:
+
+        value = stage_params.get(key)
+
+        if isinstance(value, str):
+
+            inputs.append(value)
+
+    values = stage_params.get("inputCols", [])
+
+    if isinstance(values, (list, tuple)):
+
+        inputs.extend(values)
+
+    inputs = list(dict.fromkeys(inputs))
+
+    missing_inputs = sorted(
+
+        set(inputs) - columns_before
     )
 
-    .agg(
-        F.count("*").alias("assignment_rows")
+    print("\nStage:", index + 1, stage_name)
+
+    print("Declared inputs:", len(inputs))
+
+    print("Missing inputs:", missing_inputs)
+
+    assert not missing_inputs, (
+        f"Missing inputs at stage {stage_name}"
     )
 
-    .orderBy(
-        "as_of_date",
-        "_evaluation_split"
+    declared_raw_inputs.update(
+        set(inputs) & raw_columns
     )
-)
 
-# Only aggregated snapshot metadata is collected.
+    if stage_name == "SQLTransformer":
 
-snapshot_rows = snapshot_summary.limit(10001).collect()
+        sql_statement = stage.getStatement()
 
-assert len(snapshot_rows) <= 10000, (
-    "Unexpected number of snapshot groups"
-)
+        print("\n=== SAVED SQL TRANSFORMER ===")
 
-assert snapshot_rows, "No temporal assignments found"
+        print(sql_statement)
 
-snapshot_summary_local = spark.createDataFrame(
-    snapshot_rows,
-    schema=snapshot_summary.schema
-)
+    # Apply transformation to empty input.
+    # Only schema is being verified.
 
-print("\n=== TEMPORAL SNAPSHOT DETAILS ===")
+    probe = stage.transform(probe)
+
+    columns_after = set(probe.columns)
+
+    newly_generated = sorted(
+
+        columns_after - columns_before
+    )
+
+    generated_columns.update(newly_generated)
+
+    print(
+        "Generated columns:",
+        len(newly_generated)
+    )
+
+    print("Stage verification: PASSED")
+
+    all_stage_details.append({
+
+        "stage_number": index + 1,
+
+        "stage_type": stage_name,
+
+        "declared_inputs": len(inputs),
+
+        "generated_columns": len(newly_generated),
+
+        "missing_inputs": len(missing_inputs)
+    })
+
+print("\n=== PIPELINE VERIFICATION SUMMARY ===")
 
 display(
-    snapshot_summary_local.orderBy(
-        "as_of_date",
-        "_evaluation_split"
+
+    spark.createDataFrame(all_stage_details)
+)
+
+# --------------------------------------------------
+# 5. Verify generated missing indicators
+# --------------------------------------------------
+
+missing_indicator_columns = sorted(
+
+    name for name in generated_columns
+
+    if name.endswith("__missing_ind")
+)
+
+missing_indicator_sources = sorted(
+
+    name.removesuffix("__missing_ind")
+
+    for name in missing_indicator_columns
+)
+
+unresolved_indicator_sources = sorted(
+
+    set(missing_indicator_sources)
+    - raw_columns
+)
+
+print("\n=== MISSING INDICATOR VERIFICATION ===")
+
+print(
+    "Generated missing indicators:",
+    len(missing_indicator_columns)
+)
+
+print(
+    "Unresolved indicator source columns:",
+    unresolved_indicator_sources
+)
+
+assert not unresolved_indicator_sources, (
+    "Missing indicator source verification failed"
+)
+
+# --------------------------------------------------
+# 6. Preliminary raw feature leakage screening
+# --------------------------------------------------
+
+raw_model_inputs = sorted(
+
+    declared_raw_inputs
+
+    | (
+
+        set(missing_indicator_sources)
+
+        & raw_columns
     )
 )
 
-split_summary = (
+direct_leakage_candidates = []
 
-    snapshot_summary_local
+review_candidates = []
 
-    .groupBy("_evaluation_split")
+for name in raw_model_inputs:
+
+    lower = name.lower()
+
+    if (
+
+        lower in {
+            "account_id",
+            "member_id",
+            "as_of_date",
+            "label",
+            "reportingdate",
+            "reporting_date"
+        }
+
+        or lower.startswith("target_")
+
+        or lower.startswith("label_")
+
+        or re.search(
+            r"future|outcome|post_asof|post_as_of",
+            lower
+        )
+    ):
+
+        direct_leakage_candidates.append(name)
+
+    elif re.search(
+
+        r"exit|closure|full_rollover|"
+        r"death|churn|internal_transfer|audit_",
+
+        lower
+    ):
+
+        review_candidates.append(name)
+
+print("\n=== RAW MODEL INPUT FEATURES ===")
+
+print("Raw input count:", len(raw_model_inputs))
+
+for name in raw_model_inputs:
+
+    print(name)
+
+print("\nDirect leakage / identifier candidates:")
+
+print(direct_leakage_candidates)
+
+print("\nFeatures requiring manual review:")
+
+print(review_candidates)
+
+# --------------------------------------------------
+# 7. Verify actual stored outcome-window metadata
+# --------------------------------------------------
+
+split_df = spark.read.table(SPLIT_TABLE)
+
+required_split_columns = [
+
+    "split_type",
+
+    "as_of_date",
+
+    "target_outcome_start_date",
+
+    "target_outcome_end_date_3m",
+
+    "source_coverage_end_date",
+
+    "is_outcome_observable",
+
+    "is_supervised_split"
+]
+
+missing_split_columns = sorted(
+
+    set(required_split_columns)
+    - set(split_df.columns)
+)
+
+assert not missing_split_columns, (
+    f"Missing split metadata: {missing_split_columns}"
+)
+
+supervised_df = split_df.withColumn(
+
+    "_split",
+
+    F.upper(F.trim(F.col("split_type")))
+).filter(
+
+    F.col("_split").isin(
+        "TRAIN",
+        "VALIDATION",
+        "TEST"
+    )
+)
+
+def invalid_count(condition, name):
+
+    return F.sum(
+
+        F.when(
+
+            F.coalesce(condition, F.lit(True)),
+
+            1
+
+        ).otherwise(0)
+
+    ).alias(name)
+
+
+outcome_summary = (
+
+    supervised_df
+
+    .groupBy("_split")
 
     .agg(
+
+        F.count("*").alias("row_count"),
 
         F.min("as_of_date").alias(
             "first_snapshot"
@@ -243,408 +427,222 @@ split_summary = (
             "last_snapshot"
         ),
 
-        F.countDistinct("as_of_date").alias(
-            "snapshot_count"
+        F.min("target_outcome_start_date").alias(
+            "first_outcome_start"
         ),
 
-        F.sum("assignment_rows").alias(
-            "assignment_rows"
+        F.max("target_outcome_end_date_3m").alias(
+            "last_outcome_end"
+        ),
+
+        F.min("source_coverage_end_date").alias(
+            "minimum_source_coverage"
+        ),
+
+        invalid_count(
+
+            F.to_date("target_outcome_start_date")
+            <= F.to_date("as_of_date"),
+
+            "invalid_outcome_start_rows"
+        ),
+
+        invalid_count(
+
+            F.to_date("target_outcome_end_date_3m")
+            < F.to_date("target_outcome_start_date"),
+
+            "invalid_outcome_end_rows"
+        ),
+
+        invalid_count(
+
+            F.to_date("target_outcome_end_date_3m")
+            <= F.to_date("as_of_date"),
+
+            "invalid_snapshot_end_rows"
+        ),
+
+        invalid_count(
+
+            F.to_date("source_coverage_end_date")
+            < F.to_date("target_outcome_end_date_3m"),
+
+            "incomplete_outcome_coverage_rows"
+        ),
+
+        invalid_count(
+
+            ~F.col(
+                "is_outcome_observable"
+            ).cast("boolean"),
+
+            "unobservable_outcome_rows"
+        ),
+
+        invalid_count(
+
+            ~F.col(
+                "is_supervised_split"
+            ).cast("boolean"),
+
+            "invalid_supervised_split_rows"
         )
     )
-
-    .orderBy("first_snapshot")
 )
 
-print("\n=== TEMPORAL POPULATION SUMMARY ===")
+print("\n=== ACTUAL OUTCOME WINDOW AND COVERAGE ===")
 
-display(split_summary)
-
-split_info = {
-    row["_evaluation_split"]: row.asDict()
-    for row in split_summary.collect()
-}
-
-assert "TRAIN" in split_info
-assert "VALIDATION" in split_info
-
-assert all(
-    row["as_of_date"] is not None
-    and row["_evaluation_split"] is not None
-    for row in snapshot_rows
-), "Null temporal assignment detected"
-
-train_end = split_info["TRAIN"]["last_snapshot"]
-
-validation_start = (
-    split_info["VALIDATION"]["first_snapshot"]
-)
-
-validation_end = (
-    split_info["VALIDATION"]["last_snapshot"]
-)
-
-test_available = "TEST" in split_info
-
-assert train_end < validation_start, (
-    "TRAIN and VALIDATION temporal overlap detected"
-)
-
-print("\n=== TEMPORAL ORDER VERIFICATION ===")
-
-print("Last TRAIN snapshot:", train_end)
-
-print(
-    "First VALIDATION snapshot:",
-    validation_start
-)
-
-print("Last VALIDATION snapshot:", validation_end)
-
-print("TRAIN / VALIDATION order: PASSED")
-
-if test_available:
-
-    test_start = split_info["TEST"]["first_snapshot"]
-
-    test_end = split_info["TEST"]["last_snapshot"]
-
-    print("First TEST snapshot:", test_start)
-    print("Last TEST snapshot:", test_end)
-
-    assert validation_end < test_start, (
-        "VALIDATION and TEST temporal overlap detected"
-    )
-
-    print("VALIDATION / TEST order: PASSED")
-
-else:
-
-    print("Internal TEST split: NOT FOUND")
-    print("Reserved QA must not be substituted automatically")
-
-# --------------------------------------------------
-# 5. Check three-month outcome window separation
-# --------------------------------------------------
-
-def add_months_python(source_date, months):
-
-    month_index = (
-        source_date.year * 12
-        + source_date.month - 1
-        + months
-    )
-
-    year, month = divmod(month_index, 12)
-
-    month += 1
-
-    day = min(
-        source_date.day,
-        calendar.monthrange(year, month)[1]
-    )
-
-    return source_date.replace(
-        year=year,
-        month=month,
-        day=day
-    )
-
-
-train_outcome_end = add_months_python(
-    train_end, 3
-)
-
-validation_outcome_end = add_months_python(
-    validation_end, 3
-)
-
-train_validation_window_separated = (
-    train_outcome_end <= validation_start
-)
-
-print("\n=== OUTCOME WINDOW SEPARATION ===")
-
-print("Last TRAIN outcome end:", train_outcome_end)
-
-print("First VALIDATION snapshot:", validation_start)
-
-print(
-    "TRAIN / VALIDATION outcome window separation:",
-    train_validation_window_separated
-)
-
-if test_available:
-
-    validation_test_window_separated = (
-        validation_outcome_end <= test_start
-    )
-
-    print(
-        "Last VALIDATION outcome end:",
-        validation_outcome_end
-    )
-
-    print("First TEST snapshot:", test_start)
-
-    print(
-        "VALIDATION / TEST outcome window separation:",
-        validation_test_window_separated
-    )
-
-# --------------------------------------------------
-# 6. Reload selected model
-# --------------------------------------------------
-
-print("\n=== SAVED MODEL PIPELINE INSPECTION ===")
-
-selected_pipeline = mlflow.spark.load_model(
-    MODEL_URI
-)
-
-print("Pipeline loading: PASSED")
-
-print("Pipeline stages:", len(selected_pipeline.stages))
-
-estimator = selected_pipeline.stages[-1]
-
-print(
-    "Estimator:",
-    estimator.__class__.__name__
-)
-
-print(
-    "Model feature dimension:",
-    estimator.numFeatures
-)
-
-assert estimator.numFeatures == 546
-
-# --------------------------------------------------
-# 7. Identify declared model input features
-# --------------------------------------------------
-
-produced_columns = set()
-
-required_input_columns = set()
-
-manual_review_stages = []
-
-stage_details = []
-
-for idx, stage in enumerate(selected_pipeline.stages):
-
-    stage_params = {
-        param.name: value
-        for param, value
-        in stage.extractParamMap().items()
-    }
-
-    stage_inputs = []
-
-    stage_outputs = []
-
-    for key in ["inputCol", "featuresCol"]:
-
-        value = stage_params.get(key)
-
-        if isinstance(value, str):
-
-            stage_inputs.append(value)
-
-    for key in ["inputCols"]:
-
-        value = stage_params.get(key)
-
-        if isinstance(value, (list, tuple)):
-
-            stage_inputs.extend(value)
-
-    for key in [
-        "outputCol",
-        "predictionCol",
-        "probabilityCol",
-        "rawPredictionCol"
-    ]:
-
-        value = stage_params.get(key)
-
-        if isinstance(value, str):
-
-            stage_outputs.append(value)
-
-    value = stage_params.get("outputCols")
-
-    if isinstance(value, (list, tuple)):
-
-        stage_outputs.extend(value)
-
-    for col_name in stage_inputs:
-
-        if col_name not in produced_columns:
-
-            required_input_columns.add(col_name)
-
-    produced_columns.update(stage_outputs)
-
-    if not stage_inputs or "statement" in stage_params:
-
-        manual_review_stages.append(
-            stage.__class__.__name__
-        )
-
-    stage_details.append({
-
-        "stage_number": idx + 1,
-
-        "stage_type": stage.__class__.__name__,
-
-        "input_count": len(stage_inputs),
-
-        "output_count": len(stage_outputs)
-    })
+outcome_rows = outcome_summary.collect()
 
 display(
-    spark.createDataFrame(stage_details)
+
+    spark.createDataFrame(
+
+        outcome_rows,
+
+        schema=outcome_summary.schema
+    )
 )
 
-required_input_columns = sorted(
-    required_input_columns
-)
+summary_by_split = {
 
-missing_input_columns = sorted(
-    set(required_input_columns)
-    - set(features.columns)
-)
+    row["_split"]: row.asDict()
 
-print("\n=== MODEL INPUT FEATURE VERIFICATION ===")
+    for row in outcome_rows
+}
 
-print(
-    "Declared raw input columns:",
-    len(required_input_columns)
-)
+expected_counts = {
 
-print(
-    "Missing declared input columns:",
-    missing_input_columns
-)
+    "TRAIN": 8298008,
 
-print(
-    "Stages requiring manual lineage review:",
-    manual_review_stages
-)
+    "VALIDATION": 1750292,
 
-assert not missing_input_columns, (
-    "Missing required model inputs"
-)
+    "TEST": 1689119
+}
 
-# --------------------------------------------------
-# 8. Preliminary leakage screening
-# --------------------------------------------------
+for split_name, expected in expected_counts.items():
 
-direct_leakage_candidates = []
+    assert split_name in summary_by_split
 
-review_candidates = []
+    assert (
 
-for col_name in required_input_columns:
+        summary_by_split[split_name]["row_count"]
 
-    name = col_name.lower()
-
-    if (
-
-        name in {
-            "account_id",
-            "member_id",
-            "as_of_date",
-            "label",
-            "target_churn_3m"
-        }
-
-        or name.startswith("target_")
-
-        or name.startswith("label_")
-
-        or re.search(
-            r"future|post_asof|post_as_of|outcome",
-            name
-        )
-    ):
-
-        direct_leakage_candidates.append(col_name)
-
-    elif re.search(
-
-        r"exit|closure|full_rollover|death|"
-        r"reporting_date|reportingdate|"
-        r"internal_transfer|churn|audit_",
-
-        name
-    ):
-
-        review_candidates.append(col_name)
-
-print("\n=== RAW MODEL INPUT FEATURES ===")
-
-for name in required_input_columns:
-
-    print(name)
-
-print("\n=== DIRECT LEAKAGE / IDENTIFIER CANDIDATES ===")
-
-print(direct_leakage_candidates)
-
-print("\n=== FEATURES REQUIRING POINT-IN-TIME REVIEW ===")
-
-print(review_candidates)
-
-print("\n=== SOURCE DATE / TIME COLUMNS ===")
-
-for name, df in [
-
-    ("FEATURES", features),
-
-    ("GROUND TRUTH", ground_truth)
-]:
-
-    print(
-
-        name,
-
-        [
-            (field.name, field.dataType.simpleString())
-            for field in df.schema.fields
-            if re.search(
-                r"date|timestamp|outcome|cutoff|"
-                r"horizon|matur|coverage",
-                field.name.lower()
-            )
-        ]
+        == expected
     )
 
+train_validation_separated = (
+
+    summary_by_split["TRAIN"]["last_outcome_end"]
+
+    < summary_by_split["VALIDATION"]["first_snapshot"]
+)
+
+validation_test_separated = (
+
+    summary_by_split["VALIDATION"]["last_outcome_end"]
+
+    < summary_by_split["TEST"]["first_snapshot"]
+)
+
+invalid_fields = [
+
+    "invalid_outcome_start_rows",
+
+    "invalid_outcome_end_rows",
+
+    "invalid_snapshot_end_rows",
+
+    "incomplete_outcome_coverage_rows",
+
+    "unobservable_outcome_rows",
+
+    "invalid_supervised_split_rows"
+]
+
+outcome_metadata_passed = all(
+
+    row[field] == 0
+
+    for row in outcome_rows
+
+    for field in invalid_fields
+)
+
+assert train_validation_separated, (
+    "TRAIN / VALIDATION outcome overlap"
+)
+
+assert validation_test_separated, (
+    "VALIDATION / TEST outcome overlap"
+)
+
 # --------------------------------------------------
-# 9. Recheck current versions
+# 8. Verify final model output schema
+# --------------------------------------------------
+
+probability_column = estimator.getProbabilityCol()
+
+assert probability_column in probe.columns
+
+print("\nProbability output column:")
+
+print(probability_column)
+
+print("Full scoring schema verification: PASSED")
+
+# --------------------------------------------------
+# 9. Recheck table versions
 # --------------------------------------------------
 
 for table_name, expected in EXPECTED_VERSIONS.items():
 
-    assert get_current_version(table_name) == expected
+    current = int(
+
+        spark.sql(
+
+            f"DESCRIBE HISTORY {table_name} LIMIT 1"
+
+        ).first()["version"]
+    )
+
+    assert current == expected
 
 # --------------------------------------------------
-# 10. Summary
+# 10. Final summary
 # --------------------------------------------------
 
 print("\n" + "=" * 80)
 
-print("TEMPORAL AND LEAKAGE PRECHECK COMPLETED")
+print("CORRECTED PIPELINE PRECHECK COMPLETED")
 
 print("=" * 80)
 
-print("Dataset version verification: PASSED")
+print("All pipeline stages: PASSED")
 
-print("Saved model loading: PASSED")
+print("Missing model input columns: 0")
 
-print("Declared model input verification: PASSED")
+print("Model vector dimension: 546")
 
-print("Internal TEST available:", test_available)
+print("Model scoring schema: PASSED")
+
+print("Temporal population verification: PASSED")
+
+print(
+    "TRAIN / VALIDATION outcome separation:",
+    train_validation_separated
+)
+
+print(
+    "VALIDATION / TEST outcome separation:",
+    validation_test_separated
+)
+
+print(
+    "Outcome metadata verification:",
+    outcome_metadata_passed
+)
 
 print(
     "Direct leakage candidates:",
@@ -652,14 +650,11 @@ print(
 )
 
 print(
-    "Features requiring review:",
+    "Manual lineage review candidates:",
     len(review_candidates)
 )
 
-print(
-    "Full point-in-time leakage audit:",
-    "PENDING"
-)
+print("Full source-level leakage audit: PENDING")
 
 print("Independent TEST scoring: NOT EXECUTED")
 
@@ -670,8 +665,18 @@ print("Models registered: 0")
 print("Tables modified: 0")
 
 print(
+
     "Total runtime (minutes):",
+
     round((time.time() - start_time) / 60, 2)
 )
 
 print("=" * 80)
+
+assert outcome_metadata_passed, (
+    "Outcome metadata requires investigation"
+)
+
+assert not direct_leakage_candidates, (
+    "Direct leakage candidates require investigation"
+)
