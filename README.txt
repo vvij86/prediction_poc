@@ -1,207 +1,155 @@
-# CELL 61 - RESUME BEHAVIOURAL RF SMOKE TRAINING
+# CELL 62 - CONSTANT PREDICTION DIAGNOSTIC
 
-import time
+import numpy as np
+
 from pyspark.sql import functions as F
-from pyspark import StorageLevel
-from pyspark.ml import Pipeline
-from pyspark.ml.classification import RandomForestClassifier
-from pyspark.ml.evaluation import BinaryClassificationEvaluator
 from pyspark.ml.functions import vector_to_array
-
-start_time = time.time()
-
-# =====================================================
-# 1. VERIFY ORIGINAL WEIGHT CONFIGURATION
-# =====================================================
-
-logged_params = original_run.data.params
-
-assert logged_params["class_weighting"] == "unweighted"
-
-assert float(
-    logged_params["class_weight_negative"]
-) == 1.0
-
-assert float(
-    logged_params["class_weight_positive"]
-) == 1.0
-
-weight_col = rf_model.getWeightCol()
-
-print("Original weight configuration: VERIFIED")
-print("Weight column:", weight_col)
-print("Both class weights: 1.0")
+from pyspark.ml.stat import Summarizer
+from pyspark import StorageLevel
 
 # =====================================================
-# 2. REUSE ORIGINAL RF PARAMETERS
+# 1. INSPECT RANDOM FOREST TREES
 # =====================================================
 
-behavioural_rf_params = dict(rf_params)
+print("=== RANDOM FOREST TREE STRUCTURE ===")
 
-behavioural_rf_params["weightCol"] = weight_col
-behavioural_rf_params["seed"] = 42
+tree_depths = [
+    tree.depth for tree in smoke_rf.trees
+]
 
-behavioural_rf = RandomForestClassifier(
-    featuresCol="features",
-    labelCol=label_col,
-    **behavioural_rf_params
+tree_nodes = [
+    tree.numNodes for tree in smoke_rf.trees
+]
+
+print("Number of trees:", len(tree_depths))
+print("Tree depths:", tree_depths)
+print("Tree node counts:", tree_nodes)
+
+print(
+    "Trees without splits:",
+    sum(depth == 0 for depth in tree_depths)
 )
 
-behavioural_pipeline = Pipeline(stages=[
-    behavioural_sql,
-    behavioural_imputer,
-    behavioural_assembler,
-    behavioural_rf
-])
+importances = smoke_rf.featureImportances.toArray()
 
-print("\n=== SMOKE MODEL CONFIGURATION ===")
-
-print("Raw numerical features:", len(selected_numeric))
-print("Pipeline stages:", len(behavioural_pipeline.getStages()))
-print("Expected vector dimension:", 146)
-print("RF parameters:", behavioural_rf_params)
-
-# =====================================================
-# 3. RESTORE SAMPLES
-# =====================================================
-
-weighted_train_smoke = (
-    train_smoke
-    .withColumn(weight_col, F.lit(1.0))
-    .persist(StorageLevel.DISK_ONLY)
+print(
+    "Non-zero feature importances:",
+    int(np.count_nonzero(importances))
 )
 
-validation_smoke = (
-    validation_smoke
+# =====================================================
+# 2. CHECK TRAINING FEATURE VARIABILITY
+# =====================================================
+
+probe = (
+    smoke_model.transform(
+        train_smoke.sample(False, 0.10, 42)
+    )
+    .withColumn(
+        "_probe_vector",
+        vector_to_array("features")
+    )
+    .withColumn(
+        "_probe_score",
+        vector_to_array("probability")[1]
+    )
     .persist(StorageLevel.DISK_ONLY)
 )
 
 try:
 
-    train_count = weighted_train_smoke.count()
-    validation_count = validation_smoke.count()
+    probe_summary = probe.agg(
+        F.count("*").alias("rows"),
+        F.min("_probe_score").alias("min_score"),
+        F.max("_probe_score").alias("max_score"),
+        F.countDistinct(
+            "_probe_score"
+        ).alias("distinct_scores")
+    ).first()
 
-    print("\nTRAIN sample:", train_count)
-    print("VALIDATION sample:", validation_count)
+    print("\n=== TRAINING SCORE VARIABILITY ===")
+    print(probe_summary.asDict())
 
-    assert train_count > 0
-    assert validation_count > 0
-
-    # =================================================
-    # 4. TRAIN SMOKE MODEL
-    # =================================================
-
-    print("\n=== BEHAVIOURAL SMOKE TRAINING STARTED ===")
-
-    smoke_model = behavioural_pipeline.fit(
-        weighted_train_smoke
-    )
-
-    smoke_rf = smoke_model.stages[-1]
-
-    print("Smoke training: PASSED")
-    print("Actual vector dimension:", smoke_rf.numFeatures)
-
-    assert smoke_rf.numFeatures == 146
-
-    # =================================================
-    # 5. VALIDATION SCORING
-    # =================================================
-
-    # Validation is intentionally scored without
-    # a weight column, as in future batch inference.
-
-    smoke_scores = (
-        smoke_model.transform(validation_smoke)
-        .select(
-            label_col,
-            "rawPrediction",
-            vector_to_array(
-                F.col("probability")
-            )[1].alias("churn_score")
+    variance_vector = (
+        probe.select(
+            Summarizer.metrics("variance")
+            .summary(F.col("features"))
+            .alias("summary")
         )
-        .persist(StorageLevel.DISK_ONLY)
+        .first()["summary"]["variance"]
+        .toArray()
     )
 
-    try:
+    varying = int(
+        np.count_nonzero(variance_vector > 1e-12)
+    )
 
-        stats = smoke_scores.agg(
-            F.count("*").alias("scored_rows"),
+    print("\n=== FEATURE VECTOR VARIABILITY ===")
 
-            F.min("churn_score").alias("min_score"),
-
-            F.max("churn_score").alias("max_score"),
-
-            F.avg("churn_score").alias("mean_score"),
-
-            F.sum(
-                F.when(
-                    F.col("churn_score").isNull() |
-                    F.isnan("churn_score") |
-                    (F.col("churn_score") < 0) |
-                    (F.col("churn_score") > 1),
-                    1
-                ).otherwise(0)
-            ).alias("invalid_scores")
-
-        ).first()
-
-        print("\n=== SCORING VERIFICATION ===")
-        print(stats.asDict())
-
-        assert stats["invalid_scores"] == 0
-        assert stats["scored_rows"] == validation_count
-
-        # =============================================
-        # 6. PRELIMINARY VALIDATION METRICS
-        # =============================================
-
-        roc_auc = BinaryClassificationEvaluator(
-            labelCol=label_col,
-            rawPredictionCol="rawPrediction",
-            metricName="areaUnderROC"
-        ).evaluate(smoke_scores)
-
-        pr_auc = BinaryClassificationEvaluator(
-            labelCol=label_col,
-            rawPredictionCol="rawPrediction",
-            metricName="areaUnderPR"
-        ).evaluate(smoke_scores)
-
-        print("\n=== PRELIMINARY SMOKE METRICS ===")
-
-        print("ROC-AUC:", roc_auc)
-        print("PR-AUC:", pr_auc)
-
-    finally:
-        smoke_scores.unpersist()
-
-    # =================================================
-    # 7. SUMMARY
-    # =================================================
-
-    print("\n" + "=" * 70)
-    print("BEHAVIOURAL RANDOM FOREST SMOKE TEST PASSED")
-    print("=" * 70)
-
-    print("Training sample:", train_count)
-    print("Validation sample:", validation_count)
-    print("Excluded profile features: 9")
-    print("Retained raw features: 73")
-    print("Transformed dimension:", smoke_rf.numFeatures)
-    print("Pipeline stages: 4")
-    print("Class weighting: Unweighted (1.0 / 1.0)")
-    print("Smoke models trained: 1")
-    print("Full-volume models trained: 0")
-    print("Independent TEST accessed: No")
-    print("Models registered: 0")
-    print("Tables modified: 0")
-
+    print("Vector dimension:", len(variance_vector))
+    print("Varying components:", varying)
     print(
-        "Runtime (minutes):",
-        round((time.time() - start_time) / 60, 2)
+        "Constant components:",
+        len(variance_vector) - varying
     )
+
+    # =================================================
+    # 3. CHECK IMPORTANT RETAINED PREDICTORS
+    # =================================================
+
+    key_features = [
+        "total_investment_value_asof",
+        "contribution_active_months_12m",
+        "days_since_last_contribution",
+        "employer_sg_amount_90d",
+        "recent_contribution_count_90d"
+    ]
+
+    aggregates = [F.count("*").alias("rows")]
+
+    for c in key_features:
+
+        imputed_name = old_imputed_mapping[c]
+
+        component_index = assembler_inputs.index(
+            imputed_name
+        )
+
+        aggregates.extend([
+            F.avg(F.col(c)).alias(f"{c}_raw_avg"),
+
+            F.avg(
+                F.col("_probe_vector")[component_index]
+            ).alias(f"{c}_vector_avg")
+        ])
+
+    class_stats = (
+        probe.groupBy(label_col)
+        .agg(*aggregates)
+        .orderBy(label_col)
+        .collect()
+    )
+
+    print("\n=== RETAINED VS CHURNED FEATURE SUMMARY ===")
+
+    for row in class_stats:
+
+        print("\nClass:", row[label_col])
+        print("Records:", row["rows"])
+
+        for c in key_features:
+
+            print(
+                c,
+                "| Raw mean:",
+                row[f"{c}_raw_avg"],
+                "| Vector mean:",
+                row[f"{c}_vector_avg"]
+            )
 
 finally:
-    weighted_train_smoke.unpersist()
-    validation_smoke.unpersist()
+    probe.unpersist()
+
+print("\nConstant prediction diagnostic completed.")
+print("Models trained: 0")
+print("Tables modified: 0")
