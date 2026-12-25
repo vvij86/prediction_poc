@@ -1,155 +1,135 @@
-# CELL 57 - MODEL INPUT FEATURE INVENTORY
-
-import time
-import mlflow.spark
-import pandas as pd
-
-start_time = time.time()
+# CELL 58 - BEHAVIOURAL-ONLY FEATURE CONFIGURATION
 
 # =====================================================
-# 1. CONFIGURATION
+# 1. EXCLUDE PROFILE FEATURES
 # =====================================================
 
-MODEL_URI = (
-    "runs:/b9fdb8070a684c5ca0a6104297cb3fa6/"
-    "rf_optuna_full_pipeline"
-)
-
-FEATURE_TABLE = (
-    "mer_wealth_dev.mer_wealth_mra_mlops."
-    "member_retention_features_v2"
-)
-
-FEATURE_VERSION = 31
-
-# =====================================================
-# 2. LOAD EXISTING MODEL
-# =====================================================
-
-print("Loading saved Random Forest pipeline...")
-
-pipeline = mlflow.spark.load_model(MODEL_URI)
-
-rf_model = pipeline.stages[-1]
-
-assert type(rf_model).__name__ == \
-    "RandomForestClassificationModel"
-
-print("Pipeline loading: PASSED")
-print("Pipeline stages:", len(pipeline.stages))
-print("Model vector dimension:", rf_model.numFeatures)
-
-# =====================================================
-# 3. EXTRACT RAW MODEL FEATURES
-# =====================================================
-
-imputer_stage = next(
-    stage for stage in pipeline.stages
-    if type(stage).__name__ == "ImputerModel"
-)
-
-indexer_stage = next(
-    stage for stage in pipeline.stages
-    if type(stage).__name__ == "StringIndexerModel"
-)
-
-numeric_features = list(
-    imputer_stage.getInputCols()
-)
-
-categorical_features = list(
-    indexer_stage.getInputCols()
-)
-
-raw_features = numeric_features + categorical_features
-
-assert len(numeric_features) == 78
-assert len(categorical_features) == 4
-assert len(raw_features) == 82
-assert len(set(raw_features)) == 82
-
-# =====================================================
-# 4. VERIFY FEATURE TABLE SCHEMA
-# =====================================================
-
-features = (
-    spark.read.format("delta")
-    .option("versionAsOf", FEATURE_VERSION)
-    .table(FEATURE_TABLE)
-)
-
-available_columns = set(features.columns)
-
-missing_features = [
-    feature
-    for feature in raw_features
-    if feature not in available_columns
+PROFILE_EXCLUSION_FEATURES = [
+    "account_tenure_months",
+    "account_tenure_years",
+    "member_age_years",
+    "member_source",
+    "is_super_flag",
+    "is_pension_flag",
+    "benefit_type",
+    "benefit_class",
+    "database_code"
 ]
 
-print("\n=== SOURCE SCHEMA VERIFICATION ===")
-
-print("Feature table version:", FEATURE_VERSION)
-print("Feature table columns:", len(features.columns))
-print("Missing raw model features:", missing_features)
-
-assert not missing_features, \
-    "Required raw model features are missing"
-
 # =====================================================
-# 5. DISPLAY FEATURE INVENTORY
+# 2. VERIFY EXCLUSION FEATURES
 # =====================================================
 
-print("\n=== NUMERICAL FEATURES ===")
+missing_exclusion_features = [
+    feature
+    for feature in PROFILE_EXCLUSION_FEATURES
+    if feature not in raw_features
+]
 
-for i, feature in enumerate(numeric_features, 1):
-    print(f"{i:02d}. {feature}")
-
-print("\n=== CATEGORICAL FEATURES ===")
-
-for i, feature in enumerate(categorical_features, 1):
-    print(f"{i:02d}. {feature}")
-
-feature_inventory = pd.DataFrame({
-    "feature_name": raw_features,
-
-    "feature_type": (
-        ["Numerical"] * len(numeric_features) +
-        ["Categorical"] * len(categorical_features)
-    )
-})
-
-feature_inventory.insert(
-    0,
-    "sequence",
-    range(1, len(feature_inventory) + 1)
+assert not missing_exclusion_features, (
+    f"Exclusion features not found: "
+    f"{missing_exclusion_features}"
 )
 
-print("\n=== COMPLETE MODEL FEATURE INVENTORY ===")
+# =====================================================
+# 3. CREATE BEHAVIOURAL FEATURE LIST
+# =====================================================
 
-display(feature_inventory)
+exclusion_set = set(PROFILE_EXCLUSION_FEATURES)
+
+behavioural_numeric_features = [
+    feature
+    for feature in numeric_features
+    if feature not in exclusion_set
+]
+
+behavioural_categorical_features = [
+    feature
+    for feature in categorical_features
+    if feature not in exclusion_set
+]
+
+behavioural_features = (
+    behavioural_numeric_features +
+    behavioural_categorical_features
+)
 
 # =====================================================
-# 6. EXECUTION SUMMARY
+# 4. VALIDATION
+# =====================================================
+
+assert len(behavioural_numeric_features) == 73
+assert len(behavioural_categorical_features) == 0
+assert len(behavioural_features) == 73
+
+assert len(set(behavioural_features)) == 73
+
+assert not (
+    set(behavioural_features) &
+    exclusion_set
+)
+
+assert set(behavioural_features) == (
+    set(raw_features) - exclusion_set
+)
+
+# =====================================================
+# 5. DISPLAY EXCLUDED FEATURES
+# =====================================================
+
+print("=== EXCLUDED PROFILE FEATURES ===")
+
+for i, feature in enumerate(
+    PROFILE_EXCLUSION_FEATURES, 1
+):
+    print(f"{i:02d}. {feature}")
+
+print("\n=== RETAINED BEHAVIOURAL FEATURES ===")
+
+for i, feature in enumerate(
+    behavioural_features, 1
+):
+    print(f"{i:02d}. {feature}")
+
+# =====================================================
+# 6. CONFIGURATION SUMMARY
 # =====================================================
 
 print("\n" + "=" * 70)
-print("MODEL INPUT FEATURE INVENTORY COMPLETED")
+print("BEHAVIOURAL FEATURE CONFIGURATION COMPLETED")
 print("=" * 70)
 
-print("Numerical features:", len(numeric_features))
-print("Categorical features:", len(categorical_features))
-print("Total raw model features:", len(raw_features))
-print("Transformed feature dimension:", rf_model.numFeatures)
-print("Missing raw model features:", len(missing_features))
+print("Original numerical features:", len(numeric_features))
+print("Original categorical features:", len(categorical_features))
+print("Original raw features:", len(raw_features))
 
-print("Features excluded: 0")
+print("Excluded profile features:", len(exclusion_set))
+
+print(
+    "Retained numerical features:",
+    len(behavioural_numeric_features)
+)
+
+print(
+    "Retained categorical features:",
+    len(behavioural_categorical_features)
+)
+
+print(
+    "Total retained raw features:",
+    len(behavioural_features)
+)
+
+print(
+    "Estimated transformed dimension:",
+    len(behavioural_numeric_features) * 2
+)
+
+print("Feature selection verification: PASSED")
+
+print("Ground truth modified: No")
 print("Models trained: 0")
 print("Models registered: 0")
 print("Tables modified: 0")
-
-print(
-    "Total runtime (minutes):",
-    round((time.time() - start_time) / 60, 2)
-)
 
 print("=" * 70)
