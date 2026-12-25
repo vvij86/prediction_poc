@@ -1,372 +1,689 @@
-# CELL 67 - WEIGHTED FULL FEATURE RF SMOKE TRAINING
+# CELL 68 - EXTENDED RF EXPERIMENT
+# TRAIN + VALIDATION ONLY
 
 import time
 import numpy as np
+import pandas as pd
 
 from pyspark.sql import functions as F
-from pyspark.ml import Pipeline
-from pyspark.ml.feature import (
-    Imputer,
-    StringIndexer,
-    OneHotEncoder
-)
+from pyspark.ml.feature import VectorAssembler
+from pyspark.ml.classification import RandomForestClassifier
 from pyspark.ml.evaluation import BinaryClassificationEvaluator
 from pyspark.ml.functions import vector_to_array
 from pyspark import StorageLevel
 
 start_time = time.time()
 
-full_label = smoke_rf.getLabelCol()
-
-full_weight_col = "_behavioural_balanced_weight"
-
 # ==========================================
-# Recover original preprocessing configuration
+# 1. CONFIGURATION
 # ==========================================
 
-assert len(pipeline.stages) == 6
+TIME_BUDGET_MIN = 100
 
-original_sql = pipeline.stages[0]
-original_imputer = pipeline.stages[1]
-original_indexer = pipeline.stages[2]
-original_encoder = pipeline.stages[3]
-original_assembler = pipeline.stages[4]
+TRAIN_FRACTION = 0.25
+VALIDATION_FRACTION = 0.10
 
-assert full_label in train_raw.columns
-assert full_label in validation_raw.columns
+SEED = 42
+NUM_TREES = 40
+MAX_DEPTH = 8
 
-full_imputer = Imputer(
-    inputCols=original_imputer.getInputCols(),
-    outputCols=original_imputer.getOutputCols(),
-    strategy=original_imputer.getStrategy(),
-    relativeError=original_imputer.getRelativeError(),
-    missingValue=original_imputer.getMissingValue()
+MIN_PRECISION = 0.60
+TARGET_RECALL = 0.70
+
+BASE = "mer_wealth_dev.mer_wealth_mra_mlops"
+
+FEATURE_TABLE = (
+    f"{BASE}.member_retention_features_v2"
 )
 
-full_indexer = StringIndexer(
-    inputCols=original_indexer.getInputCols(),
-    outputCols=original_indexer.getOutputCols(),
-    handleInvalid="keep"
+GROUND_TRUTH_TABLE = (
+    f"{BASE}.member_retention_ground_truth_1m_2m_3m"
 )
 
-if original_indexer.hasParam("stringOrderType"):
-    full_indexer.setStringOrderType(
-        original_indexer.getOrDefault(
-            "stringOrderType"
-        )
-    )
-
-full_encoder = OneHotEncoder(
-    inputCols=original_encoder.getInputCols(),
-    outputCols=original_encoder.getOutputCols(),
-    dropLast=original_encoder.getDropLast(),
-    handleInvalid=original_encoder.getHandleInvalid()
+SPLIT_TABLE = (
+    f"{BASE}."
+    "member_retention_temporal_split_assignment_1m_2m_3m"
 )
 
-full_preprocessor = Pipeline(
-    stages=[
-        original_sql,
-        full_imputer,
-        full_indexer,
-        full_encoder,
-        original_assembler
-    ]
-)
+FEATURE_VERSION = 31
+GROUND_TRUTH_VERSION = 3
+SPLIT_VERSION = 0
 
-# ==========================================
-# Verify sample populations
-# ==========================================
+KEYS = ["account_id", "as_of_date"]
 
-full_train_raw = train_raw.persist(
-    StorageLevel.DISK_ONLY
-)
+LABEL = "_rf_optuna_label"
+WEIGHT = "_overnight_weight"
 
-full_validation_raw = validation_raw.persist(
-    StorageLevel.DISK_ONLY
-)
+EXCLUDED_PROFILE = [
+    "database_code",
+    "member_source",
+    "benefit_class"
+]
 
-full_train = None
-full_validation = None
+overnight_results = []
+
+raw_data = None
+vector_data = None
+sample_keys = None
+
+def elapsed_minutes():
+
+    return (time.time() - start_time) / 60
+
+print("=== EXTENDED RF EXPERIMENT CONFIG ===")
+
+print("Training fraction:", TRAIN_FRACTION)
+print("Validation fraction:", VALIDATION_FRACTION)
+print("Feature version:", FEATURE_VERSION)
+print("Ground truth version:", GROUND_TRUTH_VERSION)
+print("Split version:", SPLIT_VERSION)
+print("Time budget:", TIME_BUDGET_MIN)
+print("Excluded profile features:", EXCLUDED_PROFILE)
 
 try:
 
-    train_summary = full_train_raw.agg(
-        F.count("*").alias("rows"),
-        F.sum(full_label).alias("positives")
-    ).first().asDict()
+    # ======================================
+    # 2. LOAD PINNED DATA VERSIONS
+    # ======================================
 
-    validation_summary = full_validation_raw.agg(
-        F.count("*").alias("rows"),
-        F.sum(full_label).alias("positives")
-    ).first().asDict()
+    source_features = (
+        spark.read
+        .option("versionAsOf", FEATURE_VERSION)
+        .table(FEATURE_TABLE)
+    )
 
-    print("=== POPULATION VERIFICATION ===")
+    source_truth = (
+        spark.read
+        .option("versionAsOf", GROUND_TRUTH_VERSION)
+        .table(GROUND_TRUTH_TABLE)
+    )
 
-    print("TRAIN:", train_summary)
-    print("VALIDATION:", validation_summary)
+    source_splits = (
+        spark.read
+        .option("versionAsOf", SPLIT_VERSION)
+        .table(SPLIT_TABLE)
+    )
 
-    assert train_summary["rows"] == 415265
-    assert train_summary["positives"] == 10511
+    if "horizon_months" in source_splits.columns:
 
-    assert validation_summary["rows"] == 35227
-    assert validation_summary["positives"] == 1299
+        source_splits = source_splits.filter(
+            F.col("horizon_months") == 3
+        )
 
-    print("Population verification: PASSED")
+    if "horizon_months" in source_truth.columns:
 
-    full_positive_weight = (
-        train_summary["rows"]
-        - train_summary["positives"]
-    ) / train_summary["positives"]
+        source_truth = source_truth.filter(
+            F.col("horizon_months") == 3
+        )
 
-    print("Positive class weight:", full_positive_weight)
+    assert "target_churn_3m" in source_truth.columns, \
+        "Ground truth label column requires review"
 
     # ======================================
-    # Fit preprocessing on TRAIN only
+    # 3. VERIFY TEMPORAL POPULATION
+    # ======================================
+
+    eligible_splits = (
+        source_splits
+        .filter(
+            F.col("split_type").isin(
+                "TRAIN", "VALIDATION"
+            )
+        )
+        .select(*KEYS, "split_type")
+    )
+
+    original_population = {
+        r["split_type"]: r["count"]
+        for r in eligible_splits
+        .groupBy("split_type")
+        .count()
+        .collect()
+    }
+
+    print("\n=== ORIGINAL POPULATION ===")
+
+    print(original_population)
+
+    assert original_population["TRAIN"] == 8298008
+    assert original_population["VALIDATION"] == 1750292
+
+    # ======================================
+    # 4. CREATE LARGER FIXED SAMPLE
+    # ======================================
+
+    sample_keys = (
+        eligible_splits.sampleBy(
+            "split_type",
+            fractions={
+                "TRAIN": TRAIN_FRACTION,
+                "VALIDATION": VALIDATION_FRACTION
+            },
+            seed=SEED
+        )
+        .persist(StorageLevel.DISK_ONLY)
+    )
+
+    sample_population = {
+        r["split_type"]: r["count"]
+        for r in sample_keys
+        .groupBy("split_type")
+        .count()
+        .collect()
+    }
+
+    sample_count = sum(sample_population.values())
+
+    unique_keys = sample_keys.select(
+        *KEYS
+    ).distinct().count()
+
+    assert unique_keys == sample_count, \
+        "Duplicate sample keys detected"
+
+    print("\n=== SAMPLE POPULATION ===")
+
+    print(sample_population)
+
+    # ======================================
+    # 5. BUILD RAW MODEL DATA
+    # ======================================
+
+    numerical_inputs = list(
+        original_imputer.getInputCols()
+    )
+
+    categorical_inputs = list(
+        original_indexer.getInputCols()
+    )
+
+    all_raw_inputs = (
+        numerical_inputs + categorical_inputs
+    )
+
+    assert len(all_raw_inputs) == 82
+
+    missing_columns = [
+        c for c in all_raw_inputs
+        if c not in source_features.columns
+    ]
+
+    assert not missing_columns, missing_columns
+
+    feature_input = (
+        source_features
+        .select(*KEYS, *all_raw_inputs)
+        .withColumn("_feature_matched", F.lit(1))
+    )
+
+    truth_input = source_truth.select(
+        *KEYS,
+        F.col("target_churn_3m")
+         .cast("double")
+         .alias(LABEL)
+    )
+
+    raw_data = (
+        sample_keys
+        .join(feature_input, KEYS, "left")
+        .join(truth_input, KEYS, "left")
+        .persist(StorageLevel.DISK_ONLY)
+    )
+
+    verification = (
+        raw_data
+        .groupBy("split_type")
+        .agg(
+            F.count("*").alias("rows"),
+
+            F.sum(
+                F.when(
+                    F.col("_feature_matched")
+                     .isNull(), 1
+                ).otherwise(0)
+            ).alias("unmatched"),
+
+            F.sum(
+                F.when(
+                    F.col(LABEL).isNull() |
+                    (~F.col(LABEL).isin(0.0, 1.0)),
+                    1
+                ).otherwise(0)
+            ).alias("invalid_labels"),
+
+            F.sum(LABEL).alias("positives")
+        )
+        .collect()
+    )
+
+    print("\n=== SAMPLE VERIFICATION ===")
+
+    for r in verification:
+
+        print(r.asDict())
+
+        assert r["unmatched"] == 0
+        assert r["invalid_labels"] == 0
+
+        assert (
+            r["rows"]
+            == sample_population[r["split_type"]]
+        )
+
+    population_stats = {
+        r["split_type"]: r.asDict()
+        for r in verification
+    }
+
+    train_positive = (
+        population_stats["TRAIN"]["positives"]
+    )
+
+    train_negative = (
+        population_stats["TRAIN"]["rows"]
+        - train_positive
+    )
+
+    balanced_weight = train_negative / train_positive
+
+    print("Balanced positive weight:", balanced_weight)
+
+    # ======================================
+    # 6. FIT PREPROCESSING ON TRAIN ONLY
     # ======================================
 
     print("\n=== PREPROCESSING STARTED ===")
 
-    full_preprocessor_model = (
-        full_preprocessor.fit(full_train_raw)
-    )
-
-    full_train = (
-        full_preprocessor_model
-        .transform(full_train_raw)
-        .select("features", full_label)
-        .withColumn(
-            full_weight_col,
-            F.when(
-                F.col(full_label) == 1.0,
-                F.lit(full_positive_weight)
-            ).otherwise(F.lit(1.0))
+    extended_preprocessor = (
+        full_preprocessor.fit(
+            raw_data.filter(
+                F.col("split_type") == "TRAIN"
+            )
         )
-        .persist(StorageLevel.DISK_ONLY)
     )
 
-    full_validation = (
-        full_preprocessor_model
-        .transform(full_validation_raw)
-        .select("features", full_label)
-        .persist(StorageLevel.DISK_ONLY)
-    )
+    # Map raw categorical columns to their
+    # encoded vector output names
 
-    print(
-        "Feature vector dimension:",
-        full_train.select("features")
-        .first()["features"].size
-    )
+    index_mapping = dict(zip(
+        original_indexer.getInputCols(),
+        original_indexer.getOutputCols()
+    ))
 
-    # ======================================
-    # Reuse exact RF estimator parameters
-    # from Cell 66
-    # ======================================
+    encoder_mapping = dict(zip(
+        original_encoder.getInputCols(),
+        original_encoder.getOutputCols()
+    ))
 
-    full_weighted_estimator = (
-        weighted_rf_estimator.copy({})
-    )
-
-    print("\n=== WEIGHTED RF TRAINING STARTED ===")
-
-    full_weighted_rf = (
-        full_weighted_estimator.fit(full_train)
-    )
-
-    full_tree_depths = [
-        tree.depth
-        for tree in full_weighted_rf.trees
+    excluded_encoded = [
+        encoder_mapping[index_mapping[c]]
+        for c in EXCLUDED_PROFILE
     ]
 
-    print("Tree depths:", full_tree_depths)
+    print("Excluded encoded columns:", excluded_encoded)
+
+    selective_inputs = [
+        c
+        for c in original_assembler.getInputCols()
+        if c not in excluded_encoded
+    ]
+
+    assert (
+        len(original_assembler.getInputCols())
+        - len(selective_inputs)
+    ) == 3
+
+    selective_assembler = VectorAssembler(
+        inputCols=selective_inputs,
+        outputCol="selective_features",
+        handleInvalid=original_assembler.getHandleInvalid()
+    )
+
+    vector_data = (
+        selective_assembler.transform(
+            extended_preprocessor.transform(raw_data)
+        )
+        .select(
+            "split_type",
+            LABEL,
+            "features",
+            "selective_features"
+        )
+        .persist(StorageLevel.DISK_ONLY)
+    )
+
+    vector_count = vector_data.count()
+
+    assert vector_count == sample_count
+
+    dimensions = vector_data.select(
+        "features",
+        "selective_features"
+    ).first()
 
     print(
-        "Trees with splits:",
-        sum(d > 0 for d in full_tree_depths),
-        "/ 20"
+        "82-feature vector dimension:",
+        dimensions["features"].size
     )
 
     print(
-        "Non-zero feature importances:",
-        int(np.count_nonzero(
-            full_weighted_rf
-            .featureImportances.toArray()
-        ))
+        "79-feature vector dimension:",
+        dimensions["selective_features"].size
     )
 
-    # ======================================
-    # Validation metrics
-    # ======================================
-
-    full_scores = (
-        full_weighted_rf.transform(full_validation)
-        .withColumn(
-            "positive_score",
-            vector_to_array("probability")[1]
-        )
-        .select(full_label, "positive_score")
-    )
-
-    full_score_summary = full_scores.agg(
-        F.count("*").alias("rows"),
-        F.min("positive_score").alias("min_score"),
-        F.max("positive_score").alias("max_score"),
-        F.avg("positive_score").alias("mean_score"),
-        F.countDistinct("positive_score")
-         .alias("distinct_scores")
-    ).first().asDict()
-
-    print("\n=== SCORE DISTRIBUTION ===")
-    print(full_score_summary)
-
-    full_roc_auc = BinaryClassificationEvaluator(
-        labelCol=full_label,
-        rawPredictionCol="positive_score",
-        metricName="areaUnderROC"
-    ).evaluate(full_scores)
-
-    full_pr_auc = BinaryClassificationEvaluator(
-        labelCol=full_label,
-        rawPredictionCol="positive_score",
-        metricName="areaUnderPR"
-    ).evaluate(full_scores)
+    # Release raw data cache
+    raw_data.unpersist()
+    sample_keys.unpersist()
 
     # ======================================
-    # Threshold analysis
+    # 7. CONFIGURE SIX CANDIDATES
     # ======================================
 
-    full_threshold_df = (
-        full_scores.groupBy("positive_score")
-        .agg(
-            F.count("*").alias("records"),
-            F.sum(full_label).alias("positives")
-        )
-        .toPandas()
-        .sort_values(
-            "positive_score",
+    experiments = [
+        ("A_82_BALANCED", "features", 82, balanced_weight),
+        ("B_79_BALANCED", "selective_features", 79,
+         balanced_weight),
+
+        ("C_82_WEIGHT_8", "features", 82, 8.0),
+        ("D_79_WEIGHT_8", "selective_features", 79, 8.0),
+
+        ("E_82_UNWEIGHTED", "features", 82, 1.0),
+        ("F_79_UNWEIGHTED", "selective_features", 79, 1.0)
+    ]
+
+    # ======================================
+    # 8. TRAIN AND EVALUATE SEQUENTIALLY
+    # ======================================
+
+    for name, vector_col, raw_count, pos_weight in experiments:
+
+        if elapsed_minutes() >= TIME_BUDGET_MIN:
+
+            print("\nTime budget reached.")
+            print("No additional candidates will start.")
+            break
+
+        model_start = time.time()
+        scores = None
+
+        print("\n" + "=" * 70)
+        print("STARTING MODEL:", name)
+        print("Positive class weight:", pos_weight)
+
+        try:
+
+            candidate_train = (
+                vector_data
+                .filter(F.col("split_type") == "TRAIN")
+                .select(vector_col, LABEL)
+                .withColumn(
+                    WEIGHT,
+                    F.when(
+                        F.col(LABEL) == 1.0,
+                        F.lit(float(pos_weight))
+                    ).otherwise(F.lit(1.0))
+                )
+            )
+
+            candidate_validation = (
+                vector_data
+                .filter(
+                    F.col("split_type") == "VALIDATION"
+                )
+                .select(vector_col, LABEL)
+            )
+
+            estimator = RandomForestClassifier(
+                featuresCol=vector_col,
+                labelCol=LABEL,
+                weightCol=WEIGHT,
+                numTrees=NUM_TREES,
+                maxDepth=MAX_DEPTH,
+                maxBins=64,
+                minInstancesPerNode=25,
+                featureSubsetStrategy="sqrt",
+                subsamplingRate=0.8,
+                impurity="gini",
+                minInfoGain=0.0,
+                bootstrap=True,
+                maxMemoryInMB=256,
+                seed=SEED
+            )
+
+            candidate_model = estimator.fit(
+                candidate_train
+            )
+
+            trees_with_splits = sum(
+                t.depth > 0
+                for t in candidate_model.trees
+            )
+
+            print(
+                "Trees with splits:",
+                trees_with_splits,
+                "/",
+                NUM_TREES
+            )
+
+            scores = (
+                candidate_model
+                .transform(candidate_validation)
+                .withColumn(
+                    "score",
+                    vector_to_array("probability")[1]
+                )
+                .select(LABEL, "score")
+                .persist(StorageLevel.DISK_ONLY)
+            )
+
+            roc = BinaryClassificationEvaluator(
+                labelCol=LABEL,
+                rawPredictionCol="score",
+                metricName="areaUnderROC"
+            ).evaluate(scores)
+
+            pr = BinaryClassificationEvaluator(
+                labelCol=LABEL,
+                rawPredictionCol="score",
+                metricName="areaUnderPR"
+            ).evaluate(scores)
+
+            # Exact threshold comparison
+            # on the VALIDATION sample only
+
+            thresholds = (
+                scores.groupBy("score")
+                .agg(
+                    F.count("*").alias("records"),
+                    F.sum(LABEL).alias("positives")
+                )
+                .toPandas()
+                .sort_values(
+                    "score",
+                    ascending=False
+                )
+            )
+
+            total_positive = (
+                thresholds["positives"].sum()
+            )
+
+            thresholds["tp"] = (
+                thresholds["positives"].cumsum()
+            )
+
+            thresholds["predicted_positive"] = (
+                thresholds["records"].cumsum()
+            )
+
+            thresholds["fp"] = (
+                thresholds["predicted_positive"]
+                - thresholds["tp"]
+            )
+
+            thresholds["fn"] = (
+                total_positive - thresholds["tp"]
+            )
+
+            thresholds["precision"] = (
+                thresholds["tp"]
+                / thresholds["predicted_positive"]
+            )
+
+            thresholds["recall"] = (
+                thresholds["tp"] / total_positive
+            )
+
+            thresholds["f2"] = (
+                5 * thresholds["tp"]
+                / (
+                    5 * thresholds["tp"]
+                    + 4 * thresholds["fn"]
+                    + thresholds["fp"]
+                )
+            )
+
+            best_f2 = thresholds.sort_values(
+                "f2",
+                ascending=False
+            ).iloc[0]
+
+            p60 = thresholds[
+                thresholds["precision"] >= MIN_PRECISION
+            ]
+
+            r70 = thresholds[
+                thresholds["recall"] >= TARGET_RECALL
+            ]
+
+            max_recall_at_p60 = (
+                float(p60["recall"].max())
+                if not p60.empty else None
+            )
+
+            max_precision_at_r70 = (
+                float(r70["precision"].max())
+                if not r70.empty else None
+            )
+
+            result = {
+                "model": name,
+                "raw_features": raw_count,
+                "positive_weight": float(pos_weight),
+
+                "trees_with_splits": trees_with_splits,
+                "distinct_scores": len(thresholds),
+
+                "roc_auc": float(roc),
+                "pr_auc": float(pr),
+
+                "best_f2": float(best_f2["f2"]),
+                "precision_at_best_f2": float(
+                    best_f2["precision"]
+                ),
+                "recall_at_best_f2": float(
+                    best_f2["recall"]
+                ),
+
+                "max_recall_at_precision_60": (
+                    max_recall_at_p60
+                ),
+
+                "max_precision_at_recall_70": (
+                    max_precision_at_r70
+                ),
+
+                "both_targets_met": bool(
+                    max_recall_at_p60 is not None
+                    and max_recall_at_p60 >= TARGET_RECALL
+                ),
+
+                "runtime_minutes": round(
+                    (time.time() - model_start) / 60, 2
+                )
+            }
+
+            overnight_results.append(result)
+
+            print("\n=== CANDIDATE COMPLETED ===")
+
+            for key, value in result.items():
+                print(f"{key}: {value}")
+
+            print("\n=== COMPARISON SO FAR ===")
+
+            print(
+                pd.DataFrame(overnight_results)
+                .to_string(index=False)
+            )
+
+            print(
+                "Total elapsed minutes:",
+                round(elapsed_minutes(), 2)
+            )
+
+        except Exception as exc:
+
+            print("CANDIDATE FAILED:", name)
+            print(str(exc))
+
+            print(
+                "Stopping further experiments "
+                "to avoid repeated resource failures."
+            )
+
+            break
+
+        finally:
+
+            if scores is not None:
+                scores.unpersist()
+
+    # ======================================
+    # 9. FINAL COMPARISON
+    # ======================================
+
+    print("\n" + "=" * 70)
+    print("EXTENDED EXPERIMENT FINAL COMPARISON")
+
+    if overnight_results:
+
+        overnight_comparison = pd.DataFrame(
+            overnight_results
+        ).sort_values(
+            ["both_targets_met", "best_f2", "pr_auc"],
             ascending=False
         )
-    )
 
-    full_total_positives = (
-        full_threshold_df["positives"].sum()
-    )
+        display(overnight_comparison)
 
-    full_threshold_df["tp"] = (
-        full_threshold_df["positives"].cumsum()
-    )
-
-    full_threshold_df["predicted_positive"] = (
-        full_threshold_df["records"].cumsum()
-    )
-
-    full_threshold_df["fp"] = (
-        full_threshold_df["predicted_positive"]
-        - full_threshold_df["tp"]
-    )
-
-    full_threshold_df["fn"] = (
-        full_total_positives
-        - full_threshold_df["tp"]
-    )
-
-    full_threshold_df["precision"] = (
-        full_threshold_df["tp"]
-        / full_threshold_df["predicted_positive"]
-    )
-
-    full_threshold_df["recall"] = (
-        full_threshold_df["tp"]
-        / full_total_positives
-    )
-
-    full_threshold_df["f2"] = (
-        5 * full_threshold_df["tp"]
-        / (
-            5 * full_threshold_df["tp"]
-            + 4 * full_threshold_df["fn"]
-            + full_threshold_df["fp"]
-        )
-    )
-
-    full_eligible = full_threshold_df[
-        full_threshold_df["precision"] >= 0.60
-    ]
-
-    print("\n=== BEST RECALL AT PRECISION >= 60% ===")
-
-    if not full_eligible.empty:
-
+        print("\n=== FINAL COMPARISON TEXT ===")
         print(
-            full_eligible.sort_values(
-                ["recall", "precision"],
-                ascending=[False, False]
-            ).iloc[0].to_dict()
+            overnight_comparison.to_string(index=False)
         )
 
     else:
 
-        print("Precision constraint not satisfied")
-
-    print("\n=== BEST UNCONSTRAINED F2 ===")
-
-    print(
-        full_threshold_df.sort_values(
-            "f2",
-            ascending=False
-        ).iloc[0].to_dict()
-    )
-
-    # ======================================
-    # Final comparison with Cell 66
-    # ======================================
-
-    print("\n=== WEIGHTED RF COMPARISON ===")
-
-    print("73-FEATURE BEHAVIOURAL MODEL")
-    print("ROC-AUC:", roc_auc)
-    print("PR-AUC:", pr_auc)
-    print("Best F2:", threshold_df["f2"].max())
-
-    print("\n82-FEATURE FULL MODEL")
-    print("ROC-AUC:", full_roc_auc)
-    print("PR-AUC:", full_pr_auc)
-    print("Best F2:", full_threshold_df["f2"].max())
-
-    print(
-        "\nROC-AUC difference:",
-        full_roc_auc - roc_auc
-    )
-
-    print(
-        "PR-AUC difference:",
-        full_pr_auc - pr_auc
-    )
-
-    print(
-        "F2 difference:",
-        full_threshold_df["f2"].max()
-        - threshold_df["f2"].max()
-    )
+        print("No candidate completed successfully.")
 
 finally:
 
-    full_train_raw.unpersist()
-    full_validation_raw.unpersist()
+    if raw_data is not None:
+        raw_data.unpersist()
 
-    if full_train is not None:
-        full_train.unpersist()
+    if vector_data is not None:
+        vector_data.unpersist()
 
-    if full_validation is not None:
-        full_validation.unpersist()
+    if sample_keys is not None:
+        sample_keys.unpersist()
 
-print("\n" + "=" * 60)
-print("WEIGHTED FULL FEATURE SMOKE COMPLETED")
+print("\n" + "=" * 70)
+print("EXTENDED RF EXPERIMENT FINISHED")
+print("Candidates completed:", len(overnight_results))
 print("Full-volume models trained: 0")
-print("Models registered: 0")
+print("Models explicitly registered: 0")
 print("Tables modified: 0")
 print("Ground truth modified: No")
-print("Independent TEST accessed: No")
-print(
-    "Runtime (minutes):",
-    round((time.time() - start_time) / 60, 2)
-)
+print("Independent TEST evaluated: No")
+print("Total runtime minutes:", round(elapsed_minutes(), 2))
