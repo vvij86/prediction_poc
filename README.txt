@@ -1,184 +1,143 @@
-# CELL 54 - RF Feature Importance Analysis
-# Self-contained after cluster restart
+# CELL 55 - Database-wise Monthly Churn Analysis
 
-import mlflow
-import mlflow.spark
-import pandas as pd
-import re
-import time
+from pyspark.sql import functions as F
+from pyspark.sql.window import Window
 
-start_time = time.time()
+BASE = "mer_wealth_dev.mer_wealth_mra_mlops"
 
-# =====================================================
-# 1. CONFIGURATION
-# =====================================================
-
-MODEL_URI = (
-    "runs:/b9fdb8070a684c5ca0a6104297cb3fa6/"
-    "rf_optuna_full_pipeline"
-)
-
-FEATURE_TABLE = (
-    "mer_wealth_dev.mer_wealth_mra_mlops."
-    "member_retention_features_v2"
-)
-
-FEATURE_VERSION = 31
-
-FLAGGED_FEATURES = [
-    "days_since_last_helpline_contact",
-    "recent_helpline_contact_count_30d",
-    "recent_helpline_contact_count_90d"
-]
-
-# =====================================================
-# 2. LOAD SAVED MODEL AND FEATURE SCHEMA
-# =====================================================
-
-print("Loading saved Random Forest pipeline...")
-
-pipeline = mlflow.spark.load_model(MODEL_URI)
-
-rf_model = pipeline.stages[-1]
-
-assert type(rf_model).__name__ == \
-    "RandomForestClassificationModel"
-
-print("Pipeline loading: PASSED")
-print("Pipeline stages:", len(pipeline.stages))
-print("Model feature dimension:", rf_model.numFeatures)
-
-assert rf_model.numFeatures == 546
-
-features = (
+features_db = (
     spark.read.format("delta")
-    .option("versionAsOf", FEATURE_VERSION)
-    .table(FEATURE_TABLE)
+    .option("versionAsOf", 31)
+    .table(f"{BASE}.member_retention_features_v2")
+    .select(
+        "account_id",
+        "as_of_date",
+        "database_code"
+    )
+    .withColumn("_feature_matched", F.lit(1))
 )
 
-# =====================================================
-# 3. EXTRACT FEATURE IMPORTANCE
-# =====================================================
-
-importance_values = rf_model.featureImportances.toArray()
-
-feature_col = rf_model.getFeaturesCol()
-
-metadata = (
-    pipeline.transform(features.limit(0))
-    .schema[feature_col]
-    .metadata
+assignments = (
+    spark.read.format("delta")
+    .option("versionAsOf", 0)
+    .table(
+        f"{BASE}.member_retention_temporal_split_assignment_1m_2m_3m"
+    )
+    .select(
+        "account_id",
+        "as_of_date",
+        "split_type",
+        "target_churn_3m"
+    )
+    .withColumn("split_type", F.upper("split_type"))
+    .filter(
+        F.col("split_type").isin(
+            "TRAIN", "VALIDATION", "TEST"
+        )
+    )
 )
 
-attributes = metadata.get("ml_attr", {}).get("attrs", {})
+analysis_df = assignments.join(
+    features_db,
+    ["account_id", "as_of_date"],
+    "left"
+)
 
-feature_names = {
-    item["idx"]: item["name"]
-    for group in attributes.values()
-    for item in group
-    if "idx" in item and "name" in item
+monthly_database = (
+    analysis_df
+    .groupBy(
+        "split_type",
+        "as_of_date",
+        "database_code"
+    )
+    .agg(
+        F.count("*").alias("population"),
+        F.sum(
+            F.when(F.col("target_churn_3m") == 1, 1)
+            .otherwise(0)
+        ).alias("actual_churn"),
+
+        F.sum(
+            F.when(F.col("_feature_matched").isNull(), 1)
+            .otherwise(0)
+        ).alias("unmatched_rows"),
+
+        F.sum(
+            F.when(
+                F.col("target_churn_3m").isNull() |
+                (~F.col("target_churn_3m").isin(0, 1)),
+                1
+            ).otherwise(0)
+        ).alias("invalid_labels")
+    )
+)
+
+w = Window.partitionBy("split_type", "as_of_date")
+
+monthly_database = (
+    monthly_database
+    .withColumn(
+        "churn_rate_pct",
+        F.round(
+            F.col("actual_churn") /
+            F.col("population") * 100, 4
+        )
+    )
+    .withColumn(
+        "population_share_pct",
+        F.round(
+            F.col("population") /
+            F.sum("population").over(w) * 100, 4
+        )
+    )
+    .withColumn(
+        "churn_share_pct",
+        F.when(
+            F.sum("actual_churn").over(w) > 0,
+            F.round(
+                F.col("actual_churn") /
+                F.sum("actual_churn").over(w) * 100, 4
+            )
+        )
+    )
+)
+
+# Only aggregated results are collected
+result = monthly_database.toPandas()
+
+print("=== POPULATION VERIFICATION ===")
+
+population_check = (
+    result.groupby("split_type")[
+        ["population", "unmatched_rows", "invalid_labels"]
+    ].sum()
+)
+
+print(population_check.to_string())
+
+expected = {
+    "TRAIN": 8298008,
+    "VALIDATION": 1750292,
+    "TEST": 1689119
 }
 
-assert set(feature_names) == set(
-    range(len(importance_values))
-), "Incomplete feature metadata"
+for split, count in expected.items():
+    assert population_check.loc[split, "population"] == count
 
-importance_df = pd.DataFrame({
-    "feature": [
-        feature_names[i]
-        for i in range(len(importance_values))
-    ],
-    "importance_pct": importance_values * 100
-})
+assert population_check["unmatched_rows"].sum() == 0
+assert population_check["invalid_labels"].sum() == 0
 
-importance_df = importance_df.sort_values(
-    "importance_pct",
-    ascending=False
-)
+print("Population verification: PASSED")
 
-print("\n=== TOP 20 MODEL FEATURE COMPONENTS ===")
+print("\n=== DATABASE-WISE MONTHLY CHURN ===")
 
-print(
-    importance_df.head(20)
-    .round(6)
-    .to_string(index=False)
-)
-
-# =====================================================
-# 4. HELPLINE FEATURE IMPORTANCE
-# =====================================================
-
-helpline_importance = importance_df[
-    importance_df["feature"].str.contains(
-        "helpline",
-        case=False,
-        regex=False
+display(
+    result.sort_values(
+        ["as_of_date", "actual_churn"],
+        ascending=[True, False]
     )
-]
-
-print("\n=== HELPLINE FEATURE IMPORTANCE ===")
-
-print(
-    helpline_importance.round(6)
-    .to_string(index=False)
 )
 
-print(
-    "\nTotal named helpline importance (%):",
-    round(helpline_importance["importance_pct"].sum(), 6)
-)
-
-# =====================================================
-# 5. THREE DRIFTED FEATURES
-# =====================================================
-
-print("\n=== DRIFTED FEATURE IMPORTANCE ===")
-
-for raw_feature in FLAGGED_FEATURES:
-
-    pattern = (
-        r"(?:^|_)"
-        + re.escape(raw_feature)
-        + r"(?:_|$)"
-    )
-
-    matched = importance_df[
-        importance_df["feature"].str.contains(
-            pattern,
-            regex=True
-        )
-    ]
-
-    print("\nFeature:", raw_feature)
-    print("Matched components:", len(matched))
-
-    if not matched.empty:
-        print(
-            "Combined importance (%):",
-            round(matched["importance_pct"].sum(), 6)
-        )
-    else:
-        print("Feature mapping requires verification")
-
-# =====================================================
-# 6. EXECUTION SUMMARY
-# =====================================================
-
-print("\n" + "=" * 70)
-print("FEATURE IMPORTANCE ANALYSIS COMPLETED")
-print("=" * 70)
-
-print("Feature table version:", FEATURE_VERSION)
-print("Model feature dimension:", rf_model.numFeatures)
-print("Mapped feature components:", len(feature_names))
-
-print("Models trained: 0")
-print("Models registered: 0")
+print("\nModels trained: 0")
 print("Tables modified: 0")
-
-print(
-    "Total runtime (minutes):",
-    round((time.time() - start_time) / 60, 2)
-)
-
-print("=" * 70)
+print("Models registered: 0")
