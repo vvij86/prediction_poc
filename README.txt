@@ -1,206 +1,311 @@
-# CELL 65 - CLASS IMBALANCE AND SPLIT VERIFICATION
+# CELL 66 - WEIGHTED BEHAVIOURAL RF SMOKE TRAINING
 
 import time
+import numpy as np
 
 from pyspark.sql import functions as F
 from pyspark.ml.classification import RandomForestClassifier
-from pyspark.ml.feature import VectorAssembler
+from pyspark.ml.evaluation import BinaryClassificationEvaluator
 from pyspark.ml.functions import vector_to_array
 from pyspark import StorageLevel
 
 start_time = time.time()
 
-# Fresh feature and label columns
-clean_real = (
-    real_data.select(
-        F.col("_has_contribution")
-         .cast("double").alias("x"),
-        F.when(
-            F.col(diagnostic_label) == 1.0, 1.0
-        ).otherwise(0.0).alias("label")
+weighted_label = smoke_rf.getLabelCol()
+weighted_col = "_behavioural_balanced_weight"
+
+# ==========================================
+# Prepare TRAIN and VALIDATION features
+# ==========================================
+
+weighted_train = train_smoke
+weighted_validation = validation_smoke
+
+# Reuse existing fitted preprocessing only
+for stage in smoke_model.stages[:-1]:
+
+    weighted_train = stage.transform(
+        weighted_train
     )
+
+    weighted_validation = stage.transform(
+        weighted_validation
+    )
+
+weighted_train = (
+    weighted_train
+    .select("features", weighted_label)
     .persist(StorageLevel.DISK_ONLY)
 )
 
-results = []
+weighted_validation = (
+    weighted_validation
+    .select("features", weighted_label)
+    .persist(StorageLevel.DISK_ONLY)
+)
 
 try:
 
-    print("=== ACTUAL CLASS DISTRIBUTION ===")
+    # ======================================
+    # Calculate weights from TRAIN only
+    # ======================================
 
-    distribution = (
-        clean_real.groupBy("x", "label")
+    class_counts = {
+        float(r[weighted_label]): r["count"]
+        for r in weighted_train
+        .groupBy(weighted_label)
         .count()
-        .orderBy("x", "label")
-    )
-
-    distribution.show()
-
-    counts = {
-        (float(r["x"]), float(r["label"])): r["count"]
-        for r in distribution.collect()
+        .collect()
     }
 
-    n00 = counts[(0.0, 0.0)]
-    n01 = counts[(0.0, 1.0)]
-    n10 = counts[(1.0, 0.0)]
-    n11 = counts[(1.0, 1.0)]
+    negative_count = class_counts[0.0]
+    positive_count = class_counts[1.0]
 
-    negatives = n00 + n10
-    positives = n01 + n11
-    total = negatives + positives
-
-    positive_weight = negatives / positives
-
-    print("Negative records:", negatives)
-    print("Positive records:", positives)
-    print("Positive class weight:", positive_weight)
-
-    # Synthetic dataset with exactly the
-    # same 2x2 distribution as actual data
-    matched_synthetic = (
-        spark.range(total)
-        .select(
-            F.when(
-                F.col("id") < n00 + n01, 0.0
-            ).otherwise(1.0).alias("x"),
-
-            F.when(
-                (
-                    (F.col("id") >= n00) &
-                    (F.col("id") < n00 + n01)
-                ) |
-                (F.col("id") >= n00 + n01 + n10),
-                1.0
-            ).otherwise(0.0).alias("label")
-        )
+    positive_weight = (
+        negative_count / positive_count
     )
 
-    print("\n=== MATCHED SYNTHETIC DISTRIBUTION ===")
+    print("=== TRAINING CONFIGURATION ===")
 
-    (
-        matched_synthetic
-        .groupBy("x", "label")
-        .count()
-        .orderBy("x", "label")
-        .show()
-    )
+    print("Negative records:", negative_count)
+    print("Positive records:", positive_count)
+    print("Negative weight:", 1.0)
+    print("Positive weight:", positive_weight)
 
-    assembler = VectorAssembler(
-        inputCols=["x"],
-        outputCol="features"
-    )
-
-    synthetic_vector = assembler.transform(
-        matched_synthetic
-    )
-
-    real_vector = assembler.transform(
-        clean_real
-    )
-
-    balanced_vector = real_vector.withColumn(
-        "_diagnostic_weight",
+    weighted_train_input = weighted_train.withColumn(
+        weighted_col,
         F.when(
-            F.col("label") == 1.0,
+            F.col(weighted_label) == 1.0,
             F.lit(positive_weight)
         ).otherwise(F.lit(1.0))
     )
 
-    experiments = [
-        (
-            "A_MATCHED_SYNTHETIC_UNWEIGHTED",
-            synthetic_vector,
-            False
-        ),
-        (
-            "B_CLEAN_REAL_UNWEIGHTED",
-            real_vector,
-            False
-        ),
-        (
-            "C_CLEAN_REAL_BALANCED",
-            balanced_vector,
-            True
+    # ======================================
+    # Train weighted behavioural model
+    # ======================================
+
+    weighted_rf_estimator = RandomForestClassifier(
+        featuresCol="features",
+        labelCol=weighted_label,
+        weightCol=weighted_col,
+        numTrees=20,
+        maxDepth=6,
+        maxBins=64,
+        minInstancesPerNode=25,
+        featureSubsetStrategy="sqrt",
+        subsamplingRate=0.8,
+        impurity="gini",
+        minInfoGain=0.0,
+        bootstrap=True,
+        seed=42
+    )
+
+    print("\n=== WEIGHTED TRAINING STARTED ===")
+
+    weighted_behavioural_rf = (
+        weighted_rf_estimator.fit(
+            weighted_train_input
         )
+    )
+
+    tree_depths = [
+        tree.depth
+        for tree in weighted_behavioural_rf.trees
     ]
 
-    for name, data, weighted in experiments:
+    trees_with_splits = sum(
+        depth > 0 for depth in tree_depths
+    )
 
-        print("\n" + "=" * 60)
-        print("EXPERIMENT:", name)
+    print("Tree depths:", tree_depths)
 
-        params = {
-            "featuresCol": "features",
-            "labelCol": "label",
-            "numTrees": 1,
-            "maxDepth": 2,
-            "maxBins": 64,
-            "minInstancesPerNode": 25,
-            "featureSubsetStrategy": "all",
-            "subsamplingRate": 1.0,
-            "bootstrap": False,
-            "minInfoGain": 0.0,
-            "seed": 42
-        }
+    print(
+        "Trees with splits:",
+        trees_with_splits,
+        "/",
+        len(tree_depths)
+    )
 
-        if weighted:
-            params["weightCol"] = "_diagnostic_weight"
+    print(
+        "Non-zero feature importances:",
+        int(np.count_nonzero(
+            weighted_behavioural_rf
+            .featureImportances.toArray()
+        ))
+    )
 
-        model = RandomForestClassifier(
-            **params
-        ).fit(data)
+    # ======================================
+    # Score VALIDATION sample
+    # ======================================
 
-        predictions = (
-            model.transform(data)
-            .withColumn(
-                "_score",
-                vector_to_array("probability")[1]
-            )
+    weighted_scores = (
+        weighted_behavioural_rf
+        .transform(weighted_validation)
+        .withColumn(
+            "positive_score",
+            vector_to_array("probability")[1]
         )
+        .select(
+            weighted_label,
+            "positive_score"
+        )
+    )
 
-        score_summary = predictions.agg(
-            F.min("_score").alias("min_score"),
-            F.max("_score").alias("max_score"),
-            F.countDistinct("_score")
-             .alias("distinct_scores")
-        ).first().asDict()
+    score_distribution = weighted_scores.agg(
+        F.count("*").alias("rows"),
+        F.min("positive_score").alias("min_score"),
+        F.max("positive_score").alias("max_score"),
+        F.avg("positive_score").alias("mean_score"),
+        F.countDistinct("positive_score")
+         .alias("distinct_scores")
+    ).first().asDict()
 
-        result = {
-            "experiment": name,
-            "tree_depth": model.trees[0].depth,
-            "tree_nodes": model.trees[0].numNodes,
-            **score_summary
-        }
+    print("\n=== VALIDATION SCORE DISTRIBUTION ===")
+    print(score_distribution)
 
-        results.append(result)
+    assert trees_with_splits > 0, \
+        "Model still has no tree splits"
 
-        print(result)
+    assert score_distribution["distinct_scores"] > 1, \
+        "Model still produces constant scores"
+
+    # ======================================
+    # Validation ranking metrics
+    # ======================================
+
+    roc_auc = BinaryClassificationEvaluator(
+        labelCol=weighted_label,
+        rawPredictionCol="positive_score",
+        metricName="areaUnderROC"
+    ).evaluate(weighted_scores)
+
+    pr_auc = BinaryClassificationEvaluator(
+        labelCol=weighted_label,
+        rawPredictionCol="positive_score",
+        metricName="areaUnderPR"
+    ).evaluate(weighted_scores)
+
+    print("\n=== VALIDATION METRICS ===")
+
+    print("ROC-AUC:", roc_auc)
+    print("PR-AUC:", pr_auc)
+
+    # ======================================
+    # Threshold analysis on VALIDATION only
+    # Includes all distinct score thresholds
+    # ======================================
+
+    threshold_df = (
+        weighted_scores
+        .groupBy("positive_score")
+        .agg(
+            F.count("*").alias("records"),
+            F.sum(weighted_label).alias("positives")
+        )
+        .toPandas()
+        .sort_values(
+            "positive_score",
+            ascending=False
+        )
+    )
+
+    total_positives = threshold_df["positives"].sum()
+
+    threshold_df["tp"] = (
+        threshold_df["positives"].cumsum()
+    )
+
+    threshold_df["predicted_positive"] = (
+        threshold_df["records"].cumsum()
+    )
+
+    threshold_df["fp"] = (
+        threshold_df["predicted_positive"]
+        - threshold_df["tp"]
+    )
+
+    threshold_df["fn"] = (
+        total_positives - threshold_df["tp"]
+    )
+
+    threshold_df["precision"] = (
+        threshold_df["tp"]
+        / threshold_df["predicted_positive"]
+    )
+
+    threshold_df["recall"] = (
+        threshold_df["tp"] / total_positives
+    )
+
+    threshold_df["f2"] = (
+        5 * threshold_df["tp"]
+        / (
+            5 * threshold_df["tp"]
+            + 4 * threshold_df["fn"]
+            + threshold_df["fp"]
+        )
+    )
+
+    print("\n=== VALIDATION CHURN BASE RATE ===")
+
+    print(
+        total_positives
+        / threshold_df["records"].sum()
+    )
+
+    eligible_thresholds = threshold_df[
+        threshold_df["precision"] >= 0.60
+    ]
+
+    print("\n=== BEST RECALL AT PRECISION >= 60% ===")
+
+    if not eligible_thresholds.empty:
+
+        best = eligible_thresholds.sort_values(
+            ["recall", "precision"],
+            ascending=[False, False]
+        ).iloc[0]
+
+        print(best.to_dict())
 
         print(
-            "Learning check:",
-            "PASSED"
-            if model.trees[0].depth > 0
-            and score_summary["distinct_scores"] > 1
-            else "FAILED"
+            "Recall target met:",
+            bool(best["recall"] >= 0.70)
         )
 
-    print("\n=== FINAL COMPARISON ===")
+    else:
 
-    for result in results:
-        print(result)
+        print(
+            "No threshold satisfies "
+            "the 60% precision constraint"
+        )
+
+    print("\n=== BEST UNCONSTRAINED F2 ===")
+
+    print(
+        threshold_df.sort_values(
+            "f2",
+            ascending=False
+        ).iloc[0].to_dict()
+    )
+
+    print("\nWEIGHTED BEHAVIOURAL SMOKE TEST PASSED")
 
 finally:
-    clean_real.unpersist()
+
+    weighted_train.unpersist()
+    weighted_validation.unpersist()
 
 print("\n" + "=" * 60)
-print("CLASS IMBALANCE DIAGNOSTIC COMPLETED")
-print("Diagnostic models trained:", len(results))
+
+print("Behavioural raw features: 73")
+print("Excluded profile features: 9")
 print("Full-volume models trained: 0")
 print("Models registered: 0")
 print("Tables modified: 0")
 print("Ground truth modified: No")
 print("Independent TEST accessed: No")
+
 print(
     "Runtime (minutes):",
     round((time.time() - start_time) / 60, 2)
