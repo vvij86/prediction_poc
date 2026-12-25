@@ -1,303 +1,677 @@
-# CELL 48
-# Provisional model selection and configuration freeze
-# No model registration
-# No model retraining
-# No table writes
+# CELL 49
+# Temporal split and feature leakage precheck
+# Read-only execution
+# No retraining / no registration / no scoring
 
-import json
-import math
+import time
+import re
+import calendar
+import mlflow
+import mlflow.spark
+
+from pyspark.sql import functions as F
 from mlflow.tracking import MlflowClient
+
+start_time = time.time()
 
 client = MlflowClient()
 
-# --------------------------------------------------
-# Selected model
-# --------------------------------------------------
-
-SELECTED_MODEL_NAME = "random_forest_optuna_3m"
-
 SELECTED_RUN_ID = "b9fdb8070a684c5ca0a6104297cb3fa6"
 
-SELECTED_MODEL_URI = (
+MODEL_URI = (
     f"runs:/{SELECTED_RUN_ID}/rf_optuna_full_pipeline"
 )
 
-SELECTED_THRESHOLD = 0.036
-PREDICTION_HORIZON_MONTHS = 3
+KEY_COLUMNS = ["account_id", "as_of_date"]
 
-MIN_PRECISION = 0.60
-TARGET_RECALL = 0.70
-TARGET_F2 = 0.67
-TARGET_PR_AUC = 0.60
-
-# --------------------------------------------------
-# Verify saved model run
-# --------------------------------------------------
+TARGET_COLUMN = "target_churn_3m"
 
 run = client.get_run(SELECTED_RUN_ID)
-
-assert run.info.status == "FINISHED"
-
-assert run.data.tags.get(
-    "candidate_complete"
-) == "true"
-
 params = run.data.params
-metrics = run.data.metrics
 
-assert float(params["sample_fraction"]) == 1.0
+FEATURE_TABLE = params["feature_source_table"]
+GROUND_TRUTH_TABLE = params["ground_truth_table"]
+SPLIT_TABLE = params["temporal_split_table"]
 
-assert int(params["horizon_months"]) == 3
-
-assert math.isclose(
-    float(params["selected_threshold"]),
-    SELECTED_THRESHOLD,
-    abs_tol=1e-10
-)
-
-assert int(metrics["train_row_count"]) == 8298008
-
-assert int(metrics["validation_row_count"]) == 1750292
-
-assert int(metrics["validation_positive_count"]) == 67610
-
-assert int(metrics["final_feature_vector_dimension"]) == 546
-
-assert params["candidate_model_uri"] == SELECTED_MODEL_URI
-
-print("Selected model run verification: PASSED")
+EXPECTED_VERSIONS = {
+    FEATURE_TABLE: 31,
+    GROUND_TRUTH_TABLE: 3,
+    SPLIT_TABLE: 0
+}
 
 # --------------------------------------------------
-# Verify model artifact
+# 1. Verify current dataset versions
 # --------------------------------------------------
 
-model_artifacts = client.list_artifacts(
-    SELECTED_RUN_ID,
-    "rf_optuna_full_pipeline"
-)
+def get_current_version(table_name):
 
-artifact_paths = [
-    artifact.path for artifact in model_artifacts
+    return int(
+        spark.sql(
+            f"DESCRIBE HISTORY {table_name} LIMIT 1"
+        ).first()["version"]
+    )
+
+
+print("=== CURRENT DATASET VERSION VERIFICATION ===")
+
+for table_name, expected in EXPECTED_VERSIONS.items():
+
+    current = get_current_version(table_name)
+
+    print("\nTable:", table_name)
+    print("Expected version:", expected)
+    print("Current version:", current)
+
+    assert current == expected, (
+        f"Dataset version changed: {table_name}"
+    )
+
+    print("Verification: PASSED")
+
+# --------------------------------------------------
+# 2. Read source schemas
+# --------------------------------------------------
+
+features = spark.read.table(FEATURE_TABLE)
+
+ground_truth = spark.read.table(GROUND_TRUTH_TABLE)
+
+temporal_split = spark.read.table(SPLIT_TABLE)
+
+for df in [features, ground_truth, temporal_split]:
+
+    assert all(
+        key in df.columns for key in KEY_COLUMNS
+    )
+
+assert TARGET_COLUMN in ground_truth.columns
+
+print("\n=== SOURCE SCHEMA VERIFICATION ===")
+
+print("Feature table columns:", len(features.columns))
+print("Ground truth columns:", len(ground_truth.columns))
+print("Temporal split columns:", temporal_split.columns)
+
+# --------------------------------------------------
+# 3. Resolve 3-month temporal split
+# --------------------------------------------------
+
+split_candidates = [
+    "split_name_3m",
+    "split_3m",
+    "split_assignment_3m",
+    "split_name",
+    "split",
+    "split_assignment",
+    "dataset_split",
+    "split_type",
+    "dataset_split_name",
+    "temporal_split",
+    "temporal_split_name"
 ]
 
-assert any(
-    path.endswith("/MLmodel")
-    for path in artifact_paths
-), "MLmodel artifact not found"
-
-print("Saved model artifact verification: PASSED")
-
-# --------------------------------------------------
-# Verify saved threshold metrics
-# --------------------------------------------------
-
-threshold_path = client.download_artifacts(
-    SELECTED_RUN_ID,
-    "threshold_results.json"
-)
-
-with open(threshold_path, "r") as file:
-    threshold_data = json.load(file)
-
-matching_thresholds = [
-    row
-    for row in threshold_data["threshold_results"]
-    if math.isclose(
-        float(row["threshold"]),
-        SELECTED_THRESHOLD,
-        abs_tol=1e-10
-    )
+horizon_candidates = [
+    "horizon_months",
+    "prediction_horizon_months",
+    "target_horizon_months",
+    "prediction_horizon",
+    "horizon",
+    "target_column"
 ]
 
-assert matching_thresholds, (
-    "Selected threshold not found"
+split_column = next(
+    (
+        col for col in split_candidates
+        if col in temporal_split.columns
+    ),
+    None
 )
 
-selected_result = matching_thresholds[0]
+horizon_column = next(
+    (
+        col for col in horizon_candidates
+        if col in temporal_split.columns
+    ),
+    None
+)
 
-expected_counts = {
-    "tp": 34464,
-    "fp": 12678,
-    "fn": 33146,
-    "tn": 1670004
-}
+assert split_column is not None, (
+    "Temporal split column not found"
+)
 
-for key, expected in expected_counts.items():
+split_assignment = temporal_split
 
-    assert int(selected_result[key]) == expected, (
-        f"Confusion matrix mismatch: {key}"
+if horizon_column is not None:
+
+    normalized_horizon = F.regexp_replace(
+        F.lower(
+            F.trim(
+                F.col(horizon_column).cast("string")
+            )
+        ),
+        "[ _-]",
+        ""
     )
 
-assert float(selected_result["precision"]) >= MIN_PRECISION
-
-print("Selected threshold verification: PASSED")
-print("Validation population verification: PASSED")
-
-# --------------------------------------------------
-# Verify logged dataset lineage
-# --------------------------------------------------
-
-EXPECTED_TABLE_VERSIONS = {
-    "features": 31,
-    "ground_truth": 3,
-    "temporal_split": 0
-}
-
-assert int(
-    params["feature_source_version"]
-) == EXPECTED_TABLE_VERSIONS["features"]
-
-assert int(
-    params["ground_truth_table_version"]
-) == EXPECTED_TABLE_VERSIONS["ground_truth"]
-
-assert int(
-    params["temporal_split_table_version"]
-) == EXPECTED_TABLE_VERSIONS["temporal_split"]
-
-print("Logged dataset lineage verification: PASSED")
-
-# --------------------------------------------------
-# Business benchmark verification
-# --------------------------------------------------
-
-benchmark_results = {
-    "precision_met": (
-        metrics["precision"] >= MIN_PRECISION
-    ),
-    "recall_met": (
-        metrics["recall"] >= TARGET_RECALL
-    ),
-    "f2_met": (
-        metrics["f2"] >= TARGET_F2
-    ),
-    "pr_auc_met": (
-        metrics["pr_auc"] >= TARGET_PR_AUC
+    split_assignment = split_assignment.filter(
+        normalized_horizon.isin(
+            "3",
+            "3.0",
+            "3m",
+            "3month",
+            "3months",
+            "targetchurn3m"
+        )
     )
+
+split_assignment = split_assignment.select(
+
+    F.col("account_id"),
+
+    F.to_date("as_of_date").alias("as_of_date"),
+
+    F.upper(
+        F.trim(F.col(split_column).cast("string"))
+    ).alias("_evaluation_split")
+)
+
+print("\n=== TEMPORAL SPLIT IDENTIFICATION ===")
+
+print("Split column:", split_column)
+print("Horizon column:", horizon_column)
+
+# --------------------------------------------------
+# 4. Inspect temporal snapshot assignments
+# --------------------------------------------------
+
+snapshot_summary = (
+
+    split_assignment
+
+    .groupBy(
+        "_evaluation_split",
+        "as_of_date"
+    )
+
+    .agg(
+        F.count("*").alias("assignment_rows")
+    )
+
+    .orderBy(
+        "as_of_date",
+        "_evaluation_split"
+    )
+)
+
+# Only aggregated snapshot metadata is collected.
+
+snapshot_rows = snapshot_summary.limit(10001).collect()
+
+assert len(snapshot_rows) <= 10000, (
+    "Unexpected number of snapshot groups"
+)
+
+assert snapshot_rows, "No temporal assignments found"
+
+snapshot_summary_local = spark.createDataFrame(
+    snapshot_rows,
+    schema=snapshot_summary.schema
+)
+
+print("\n=== TEMPORAL SNAPSHOT DETAILS ===")
+
+display(
+    snapshot_summary_local.orderBy(
+        "as_of_date",
+        "_evaluation_split"
+    )
+)
+
+split_summary = (
+
+    snapshot_summary_local
+
+    .groupBy("_evaluation_split")
+
+    .agg(
+
+        F.min("as_of_date").alias(
+            "first_snapshot"
+        ),
+
+        F.max("as_of_date").alias(
+            "last_snapshot"
+        ),
+
+        F.countDistinct("as_of_date").alias(
+            "snapshot_count"
+        ),
+
+        F.sum("assignment_rows").alias(
+            "assignment_rows"
+        )
+    )
+
+    .orderBy("first_snapshot")
+)
+
+print("\n=== TEMPORAL POPULATION SUMMARY ===")
+
+display(split_summary)
+
+split_info = {
+    row["_evaluation_split"]: row.asDict()
+    for row in split_summary.collect()
 }
 
-ALL_BENCHMARKS_MET = all(
-    benchmark_results.values()
+assert "TRAIN" in split_info
+assert "VALIDATION" in split_info
+
+assert all(
+    row["as_of_date"] is not None
+    and row["_evaluation_split"] is not None
+    for row in snapshot_rows
+), "Null temporal assignment detected"
+
+train_end = split_info["TRAIN"]["last_snapshot"]
+
+validation_start = (
+    split_info["VALIDATION"]["first_snapshot"]
+)
+
+validation_end = (
+    split_info["VALIDATION"]["last_snapshot"]
+)
+
+test_available = "TEST" in split_info
+
+assert train_end < validation_start, (
+    "TRAIN and VALIDATION temporal overlap detected"
+)
+
+print("\n=== TEMPORAL ORDER VERIFICATION ===")
+
+print("Last TRAIN snapshot:", train_end)
+
+print(
+    "First VALIDATION snapshot:",
+    validation_start
+)
+
+print("Last VALIDATION snapshot:", validation_end)
+
+print("TRAIN / VALIDATION order: PASSED")
+
+if test_available:
+
+    test_start = split_info["TEST"]["first_snapshot"]
+
+    test_end = split_info["TEST"]["last_snapshot"]
+
+    print("First TEST snapshot:", test_start)
+    print("Last TEST snapshot:", test_end)
+
+    assert validation_end < test_start, (
+        "VALIDATION and TEST temporal overlap detected"
+    )
+
+    print("VALIDATION / TEST order: PASSED")
+
+else:
+
+    print("Internal TEST split: NOT FOUND")
+    print("Reserved QA must not be substituted automatically")
+
+# --------------------------------------------------
+# 5. Check three-month outcome window separation
+# --------------------------------------------------
+
+def add_months_python(source_date, months):
+
+    month_index = (
+        source_date.year * 12
+        + source_date.month - 1
+        + months
+    )
+
+    year, month = divmod(month_index, 12)
+
+    month += 1
+
+    day = min(
+        source_date.day,
+        calendar.monthrange(year, month)[1]
+    )
+
+    return source_date.replace(
+        year=year,
+        month=month,
+        day=day
+    )
+
+
+train_outcome_end = add_months_python(
+    train_end, 3
+)
+
+validation_outcome_end = add_months_python(
+    validation_end, 3
+)
+
+train_validation_window_separated = (
+    train_outcome_end <= validation_start
+)
+
+print("\n=== OUTCOME WINDOW SEPARATION ===")
+
+print("Last TRAIN outcome end:", train_outcome_end)
+
+print("First VALIDATION snapshot:", validation_start)
+
+print(
+    "TRAIN / VALIDATION outcome window separation:",
+    train_validation_window_separated
+)
+
+if test_available:
+
+    validation_test_window_separated = (
+        validation_outcome_end <= test_start
+    )
+
+    print(
+        "Last VALIDATION outcome end:",
+        validation_outcome_end
+    )
+
+    print("First TEST snapshot:", test_start)
+
+    print(
+        "VALIDATION / TEST outcome window separation:",
+        validation_test_window_separated
+    )
+
+# --------------------------------------------------
+# 6. Reload selected model
+# --------------------------------------------------
+
+print("\n=== SAVED MODEL PIPELINE INSPECTION ===")
+
+selected_pipeline = mlflow.spark.load_model(
+    MODEL_URI
+)
+
+print("Pipeline loading: PASSED")
+
+print("Pipeline stages:", len(selected_pipeline.stages))
+
+estimator = selected_pipeline.stages[-1]
+
+print(
+    "Estimator:",
+    estimator.__class__.__name__
+)
+
+print(
+    "Model feature dimension:",
+    estimator.numFeatures
+)
+
+assert estimator.numFeatures == 546
+
+# --------------------------------------------------
+# 7. Identify declared model input features
+# --------------------------------------------------
+
+produced_columns = set()
+
+required_input_columns = set()
+
+manual_review_stages = []
+
+stage_details = []
+
+for idx, stage in enumerate(selected_pipeline.stages):
+
+    stage_params = {
+        param.name: value
+        for param, value
+        in stage.extractParamMap().items()
+    }
+
+    stage_inputs = []
+
+    stage_outputs = []
+
+    for key in ["inputCol", "featuresCol"]:
+
+        value = stage_params.get(key)
+
+        if isinstance(value, str):
+
+            stage_inputs.append(value)
+
+    for key in ["inputCols"]:
+
+        value = stage_params.get(key)
+
+        if isinstance(value, (list, tuple)):
+
+            stage_inputs.extend(value)
+
+    for key in [
+        "outputCol",
+        "predictionCol",
+        "probabilityCol",
+        "rawPredictionCol"
+    ]:
+
+        value = stage_params.get(key)
+
+        if isinstance(value, str):
+
+            stage_outputs.append(value)
+
+    value = stage_params.get("outputCols")
+
+    if isinstance(value, (list, tuple)):
+
+        stage_outputs.extend(value)
+
+    for col_name in stage_inputs:
+
+        if col_name not in produced_columns:
+
+            required_input_columns.add(col_name)
+
+    produced_columns.update(stage_outputs)
+
+    if not stage_inputs or "statement" in stage_params:
+
+        manual_review_stages.append(
+            stage.__class__.__name__
+        )
+
+    stage_details.append({
+
+        "stage_number": idx + 1,
+
+        "stage_type": stage.__class__.__name__,
+
+        "input_count": len(stage_inputs),
+
+        "output_count": len(stage_outputs)
+    })
+
+display(
+    spark.createDataFrame(stage_details)
+)
+
+required_input_columns = sorted(
+    required_input_columns
+)
+
+missing_input_columns = sorted(
+    set(required_input_columns)
+    - set(features.columns)
+)
+
+print("\n=== MODEL INPUT FEATURE VERIFICATION ===")
+
+print(
+    "Declared raw input columns:",
+    len(required_input_columns)
+)
+
+print(
+    "Missing declared input columns:",
+    missing_input_columns
+)
+
+print(
+    "Stages requiring manual lineage review:",
+    manual_review_stages
+)
+
+assert not missing_input_columns, (
+    "Missing required model inputs"
 )
 
 # --------------------------------------------------
-# Freeze configuration
+# 8. Preliminary leakage screening
 # --------------------------------------------------
 
-MODEL_SELECTION_CONFIG = {
+direct_leakage_candidates = []
 
-    "model_name": SELECTED_MODEL_NAME,
+review_candidates = []
 
-    "algorithm": "random_forest",
+for col_name in required_input_columns:
 
-    "run_id": SELECTED_RUN_ID,
+    name = col_name.lower()
 
-    "model_uri": SELECTED_MODEL_URI,
+    if (
 
-    "prediction_horizon_months": 3,
+        name in {
+            "account_id",
+            "member_id",
+            "as_of_date",
+            "label",
+            "target_churn_3m"
+        }
 
-    "selected_threshold": SELECTED_THRESHOLD,
+        or name.startswith("target_")
 
-    "default_model_threshold": 0.5,
+        or name.startswith("label_")
 
-    "decision_rule": (
-        "positive_class_score >= 0.036"
-    ),
+        or re.search(
+            r"future|post_asof|post_as_of|outcome",
+            name
+        )
+    ):
 
-    "selection_objective": (
-        "maximize_f2_subject_to_precision_floor"
-    ),
+        direct_leakage_candidates.append(col_name)
 
-    "minimum_precision": MIN_PRECISION,
+    elif re.search(
 
-    "target_recall": TARGET_RECALL,
+        r"exit|closure|full_rollover|death|"
+        r"reporting_date|reportingdate|"
+        r"internal_transfer|churn|audit_",
 
-    "target_f2": TARGET_F2,
+        name
+    ):
 
-    "target_pr_auc": TARGET_PR_AUC,
+        review_candidates.append(col_name)
 
-    "training_rows": 8298008,
+print("\n=== RAW MODEL INPUT FEATURES ===")
 
-    "validation_rows": 1750292,
+for name in required_input_columns:
 
-    "feature_vector_dimension": 546,
+    print(name)
 
-    "feature_source_table": (
-        params["feature_source_table"]
-    ),
+print("\n=== DIRECT LEAKAGE / IDENTIFIER CANDIDATES ===")
 
-    "ground_truth_table": (
-        params["ground_truth_table"]
-    ),
+print(direct_leakage_candidates)
 
-    "temporal_split_table": (
-        params["temporal_split_table"]
-    ),
+print("\n=== FEATURES REQUIRING POINT-IN-TIME REVIEW ===")
 
-    "dataset_versions": EXPECTED_TABLE_VERSIONS,
+print(review_candidates)
 
-    "validation_metrics": {
+print("\n=== SOURCE DATE / TIME COLUMNS ===")
 
-        "precision": metrics["precision"],
+for name, df in [
 
-        "recall": metrics["recall"],
+    ("FEATURES", features),
 
-        "f1": metrics["f1"],
+    ("GROUND TRUTH", ground_truth)
+]:
 
-        "f2": metrics["f2"],
+    print(
 
-        "pr_auc": metrics["pr_auc"],
+        name,
 
-        "roc_auc": metrics["roc_auc"],
+        [
+            (field.name, field.dataType.simpleString())
+            for field in df.schema.fields
+            if re.search(
+                r"date|timestamp|outcome|cutoff|"
+                r"horizon|matur|coverage",
+                field.name.lower()
+            )
+        ]
+    )
 
-        "accuracy": metrics["accuracy"],
+# --------------------------------------------------
+# 9. Recheck current versions
+# --------------------------------------------------
 
-        "confusion_matrix": expected_counts
-    },
+for table_name, expected in EXPECTED_VERSIONS.items():
 
-    "benchmark_results": benchmark_results,
+    assert get_current_version(table_name) == expected
 
-    "all_benchmarks_met": ALL_BENCHMARKS_MET,
-
-    "selection_status": "provisional_dev_candidate",
-
-    "independent_test_completed": False,
-
-    "leakage_audit_completed": False,
-
-    "model_registration_enabled": False,
-
-    "production_approval": False,
-
-    "production_write_enabled": False
-}
-
-print("\n=== SELECTED MODEL CONFIGURATION ===")
-
-print(json.dumps(
-    MODEL_SELECTION_CONFIG,
-    indent=2
-))
+# --------------------------------------------------
+# 10. Summary
+# --------------------------------------------------
 
 print("\n" + "=" * 80)
-print("PROVISIONAL MODEL SELECTION COMPLETED")
+
+print("TEMPORAL AND LEAKAGE PRECHECK COMPLETED")
+
 print("=" * 80)
 
-print("Selected algorithm: Random Forest")
-print("Prediction horizon: 3 months")
-print("Decision threshold:", SELECTED_THRESHOLD)
-print("Model URI:", SELECTED_MODEL_URI)
+print("Dataset version verification: PASSED")
 
-print("Validation precision:", metrics["precision"])
-print("Validation recall:", metrics["recall"])
-print("Validation F2:", metrics["f2"])
+print("Saved model loading: PASSED")
 
-print("All benchmarks achieved:", ALL_BENCHMARKS_MET)
+print("Declared model input verification: PASSED")
 
-print("Independent test: PENDING")
-print("Leakage audit: PENDING")
+print("Internal TEST available:", test_available)
+
+print(
+    "Direct leakage candidates:",
+    len(direct_leakage_candidates)
+)
+
+print(
+    "Features requiring review:",
+    len(review_candidates)
+)
+
+print(
+    "Full point-in-time leakage audit:",
+    "PENDING"
+)
+
+print("Independent TEST scoring: NOT EXECUTED")
+
 print("Models trained: 0")
+
 print("Models registered: 0")
+
 print("Tables modified: 0")
+
+print(
+    "Total runtime (minutes):",
+    round((time.time() - start_time) / 60, 2)
+)
 
 print("=" * 80)
