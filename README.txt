@@ -1,20 +1,40 @@
-# CELL 49B
-# Corrected pipeline input and leakage precheck
+# CELL 51
+# Independent temporal TEST evaluation
+# Random Forest Optuna - 3 month horizon
+#
+# Frozen threshold: 0.036
 # No model retraining
-# No TEST scoring
-# No table writes
+# No hyperparameter tuning
+# No threshold optimization
+# No model registration
+# No output table writes
+# Reserved QA data excluded
 
 import time
-import re
+import json
+import math
+
 import mlflow
 import mlflow.spark
 
-from pyspark.sql import functions as F
 from mlflow.tracking import MlflowClient
+
+from pyspark.sql import functions as F
+from pyspark import StorageLevel
+
+from pyspark.ml.functions import vector_to_array
+
+from pyspark.ml.evaluation import (
+    BinaryClassificationEvaluator
+)
 
 start_time = time.time()
 
 client = MlflowClient()
+
+# --------------------------------------------------
+# 1. Frozen model configuration
+# --------------------------------------------------
 
 RUN_ID = "b9fdb8070a684c5ca0a6104297cb3fa6"
 
@@ -22,661 +42,975 @@ MODEL_URI = (
     f"runs:/{RUN_ID}/rf_optuna_full_pipeline"
 )
 
+SELECTED_THRESHOLD = 0.036
+
+PREDICTION_HORIZON = 3
+
+EXPECTED_TEST_ROWS = 1689119
+
+EXPECTED_SNAPSHOT_COUNTS = {
+
+    "2025-10-31": 842259,
+
+    "2025-11-30": 846860
+}
+
+KEY_COLUMNS = [
+
+    "account_id",
+
+    "as_of_date"
+]
+
+TARGET_COLUMN = "target_churn_3m"
+
+LABEL_COLUMN = "_test_label"
+
+SCORE_COLUMN = "_churn_score"
+
 run = client.get_run(RUN_ID)
 
 params = run.data.params
 
+assert run.info.status == "FINISHED"
+
+assert run.data.tags.get(
+    "candidate_complete"
+) == "true"
+
+assert math.isclose(
+
+    float(params["selected_threshold"]),
+
+    SELECTED_THRESHOLD,
+
+    abs_tol=1e-10
+)
+
 FEATURE_TABLE = params["feature_source_table"]
 
-SPLIT_TABLE = params["temporal_split_table"]
-
 GROUND_TRUTH_TABLE = params["ground_truth_table"]
+
+SPLIT_TABLE = params["temporal_split_table"]
 
 EXPECTED_VERSIONS = {
 
     FEATURE_TABLE: 31,
 
-    SPLIT_TABLE: 0,
+    GROUND_TRUTH_TABLE: 3,
 
-    GROUND_TRUTH_TABLE: 3
+    SPLIT_TABLE: 0
 }
 
 # --------------------------------------------------
-# 1. Verify dataset versions
+# 2. Verify current table versions
 # --------------------------------------------------
 
-for table_name, expected in EXPECTED_VERSIONS.items():
+def verify_versions():
 
-    current = int(
+    for table_name, expected in (
+        EXPECTED_VERSIONS.items()
+    ):
 
-        spark.sql(
-            f"DESCRIBE HISTORY {table_name} LIMIT 1"
-        ).first()["version"]
-    )
+        current = int(
 
-    assert current == expected, (
-        f"Dataset version mismatch: {table_name}"
-    )
+            spark.sql(
+                f"DESCRIBE HISTORY "
+                f"{table_name} LIMIT 1"
+            ).first()["version"]
+        )
 
-    print(
-        table_name,
-        "| Version:",
-        current,
-        "| PASSED"
-    )
+        assert current == expected, (
+
+            f"Dataset version mismatch: "
+
+            f"{table_name}"
+        )
+
+        print(
+
+            table_name,
+
+            "| Version:",
+
+            current,
+
+            "| PASSED"
+        )
+
+
+print("=== DATASET VERSION VERIFICATION ===")
+
+verify_versions()
 
 # --------------------------------------------------
-# 2. Load saved pipeline
+# 3. Load selected model
 # --------------------------------------------------
 
 selected_pipeline = mlflow.spark.load_model(
+
     MODEL_URI
 )
-
-assert len(selected_pipeline.stages) == 6
 
 estimator = selected_pipeline.stages[-1]
 
 assert estimator.numFeatures == 546
 
-print("\nSaved pipeline loading: PASSED")
+PROBABILITY_COLUMN = (
+    estimator.getProbabilityCol()
+)
 
-features = spark.read.table(FEATURE_TABLE)
+print("\n=== SELECTED MODEL ===")
 
-# --------------------------------------------------
-# 3. Remove outcome and target columns from input
-# --------------------------------------------------
+print("Algorithm: Random Forest")
 
-excluded_columns = [
+print("Model URI:", MODEL_URI)
 
-    name for name in features.columns
+print("Threshold:", SELECTED_THRESHOLD)
 
-    if (
+print("Feature vector dimension:", 546)
 
-        name.lower().startswith("target_")
-
-        or name.lower().startswith("label_")
-
-        or name.lower() == "label"
-
-        or name.lower() in {
-            "_evaluation_split",
-            "_split_label",
-            "split_type"
-        }
-    )
-]
-
-raw_features = features.drop(*excluded_columns)
-
-print("\nExcluded target/split columns:")
-
-print(excluded_columns)
-
-# Empty dataframe for schema-only verification
-
-probe = raw_features.limit(0)
-
-raw_columns = set(probe.columns)
-
-all_stage_details = []
-
-declared_raw_inputs = set()
-
-generated_columns = set()
+print("Saved pipeline loading: PASSED")
 
 # --------------------------------------------------
-# 4. Apply pipeline stages in correct sequence
+# 4. Isolate internal TEST assignments
 # --------------------------------------------------
 
-for index, stage in enumerate(
+features = spark.read.table(
 
-    selected_pipeline.stages
-):
+    FEATURE_TABLE
+)
 
-    stage_name = stage.__class__.__name__
+ground_truth = spark.read.table(
 
-    stage_params = {
+    GROUND_TRUTH_TABLE
+)
 
-        param.name: value
+temporal_split = spark.read.table(
 
-        for param, value
-        in stage.extractParamMap().items()
-    }
+    SPLIT_TABLE
+)
 
-    columns_before = set(probe.columns)
+test_assignments = (
 
-    inputs = []
+    temporal_split
 
-    # Handle single-input and multi-input stages
+    .filter(
 
-    for key in ["inputCol", "featuresCol"]:
+        F.upper(
 
-        value = stage_params.get(key)
+            F.trim(F.col("split_type"))
 
-        if isinstance(value, str):
-
-            inputs.append(value)
-
-    values = stage_params.get("inputCols", [])
-
-    if isinstance(values, (list, tuple)):
-
-        inputs.extend(values)
-
-    inputs = list(dict.fromkeys(inputs))
-
-    missing_inputs = sorted(
-
-        set(inputs) - columns_before
+        ) == "TEST"
     )
 
-    print("\nStage:", index + 1, stage_name)
+    .select(
 
-    print("Declared inputs:", len(inputs))
+        *KEY_COLUMNS,
 
-    print("Missing inputs:", missing_inputs)
+        F.col(TARGET_COLUMN)
 
-    assert not missing_inputs, (
-        f"Missing inputs at stage {stage_name}"
-    )
+        .cast("double")
 
-    declared_raw_inputs.update(
-        set(inputs) & raw_columns
-    )
-
-    if stage_name == "SQLTransformer":
-
-        sql_statement = stage.getStatement()
-
-        print("\n=== SAVED SQL TRANSFORMER ===")
-
-        print(sql_statement)
-
-    # Apply transformation to empty input.
-    # Only schema is being verified.
-
-    probe = stage.transform(probe)
-
-    columns_after = set(probe.columns)
-
-    newly_generated = sorted(
-
-        columns_after - columns_before
-    )
-
-    generated_columns.update(newly_generated)
-
-    print(
-        "Generated columns:",
-        len(newly_generated)
-    )
-
-    print("Stage verification: PASSED")
-
-    all_stage_details.append({
-
-        "stage_number": index + 1,
-
-        "stage_type": stage_name,
-
-        "declared_inputs": len(inputs),
-
-        "generated_columns": len(newly_generated),
-
-        "missing_inputs": len(missing_inputs)
-    })
-
-print("\n=== PIPELINE VERIFICATION SUMMARY ===")
-
-display(
-
-    spark.createDataFrame(all_stage_details)
-)
-
-# --------------------------------------------------
-# 5. Verify generated missing indicators
-# --------------------------------------------------
-
-missing_indicator_columns = sorted(
-
-    name for name in generated_columns
-
-    if name.endswith("__missing_ind")
-)
-
-missing_indicator_sources = sorted(
-
-    name.removesuffix("__missing_ind")
-
-    for name in missing_indicator_columns
-)
-
-unresolved_indicator_sources = sorted(
-
-    set(missing_indicator_sources)
-    - raw_columns
-)
-
-print("\n=== MISSING INDICATOR VERIFICATION ===")
-
-print(
-    "Generated missing indicators:",
-    len(missing_indicator_columns)
-)
-
-print(
-    "Unresolved indicator source columns:",
-    unresolved_indicator_sources
-)
-
-assert not unresolved_indicator_sources, (
-    "Missing indicator source verification failed"
-)
-
-# --------------------------------------------------
-# 6. Preliminary raw feature leakage screening
-# --------------------------------------------------
-
-raw_model_inputs = sorted(
-
-    declared_raw_inputs
-
-    | (
-
-        set(missing_indicator_sources)
-
-        & raw_columns
+        .alias("_split_test_label")
     )
 )
 
-direct_leakage_candidates = []
+# Only internal TEST is selected.
+# TRAIN, VALIDATION, EXCLUDED and QA are not scored.
 
-review_candidates = []
+test_keys = test_assignments.select(
 
-for name in raw_model_inputs:
-
-    lower = name.lower()
-
-    if (
-
-        lower in {
-            "account_id",
-            "member_id",
-            "as_of_date",
-            "label",
-            "reportingdate",
-            "reporting_date"
-        }
-
-        or lower.startswith("target_")
-
-        or lower.startswith("label_")
-
-        or re.search(
-            r"future|outcome|post_asof|post_as_of",
-            lower
-        )
-    ):
-
-        direct_leakage_candidates.append(name)
-
-    elif re.search(
-
-        r"exit|closure|full_rollover|"
-        r"death|churn|internal_transfer|audit_",
-
-        lower
-    ):
-
-        review_candidates.append(name)
-
-print("\n=== RAW MODEL INPUT FEATURES ===")
-
-print("Raw input count:", len(raw_model_inputs))
-
-for name in raw_model_inputs:
-
-    print(name)
-
-print("\nDirect leakage / identifier candidates:")
-
-print(direct_leakage_candidates)
-
-print("\nFeatures requiring manual review:")
-
-print(review_candidates)
-
-# --------------------------------------------------
-# 7. Verify actual stored outcome-window metadata
-# --------------------------------------------------
-
-split_df = spark.read.table(SPLIT_TABLE)
-
-required_split_columns = [
-
-    "split_type",
-
-    "as_of_date",
-
-    "target_outcome_start_date",
-
-    "target_outcome_end_date_3m",
-
-    "source_coverage_end_date",
-
-    "is_outcome_observable",
-
-    "is_supervised_split"
-]
-
-missing_split_columns = sorted(
-
-    set(required_split_columns)
-    - set(split_df.columns)
+    *KEY_COLUMNS
 )
 
-assert not missing_split_columns, (
-    f"Missing split metadata: {missing_split_columns}"
+# --------------------------------------------------
+# 5. Reconcile TEST ground truth
+# --------------------------------------------------
+
+ground_truth_labels = ground_truth.select(
+
+    *KEY_COLUMNS,
+
+    F.col(TARGET_COLUMN)
+
+    .cast("double")
+
+    .alias(LABEL_COLUMN)
 )
 
-supervised_df = split_df.withColumn(
+test_labels = (
 
-    "_split",
+    test_assignments
 
-    F.upper(F.trim(F.col("split_type")))
-).filter(
+    .join(
 
-    F.col("_split").isin(
-        "TRAIN",
-        "VALIDATION",
-        "TEST"
+        ground_truth_labels,
+
+        KEY_COLUMNS,
+
+        "left"
     )
+
+    .persist(StorageLevel.DISK_ONLY)
 )
 
-def invalid_count(condition, name):
+scored_test = None
 
-    return F.sum(
+try:
 
-        F.when(
+    print("\n=== TEST LABEL VERIFICATION ===")
 
-            F.coalesce(condition, F.lit(True)),
-
-            1
-
-        ).otherwise(0)
-
-    ).alias(name)
-
-
-outcome_summary = (
-
-    supervised_df
-
-    .groupBy("_split")
-
-    .agg(
+    label_stats = test_labels.agg(
 
         F.count("*").alias("row_count"),
 
-        F.min("as_of_date").alias(
-            "first_snapshot"
-        ),
+        F.countDistinct(
 
-        F.max("as_of_date").alias(
-            "last_snapshot"
-        ),
+            F.struct(
 
-        F.min("target_outcome_start_date").alias(
-            "first_outcome_start"
-        ),
+                *[
 
-        F.max("target_outcome_end_date_3m").alias(
-            "last_outcome_end"
-        ),
+                    F.col(key)
 
-        F.min("source_coverage_end_date").alias(
-            "minimum_source_coverage"
-        ),
+                    for key in KEY_COLUMNS
+                ]
+            )
 
-        invalid_count(
+        ).alias("unique_keys"),
 
-            F.to_date("target_outcome_start_date")
-            <= F.to_date("as_of_date"),
+        F.sum(
 
-            "invalid_outcome_start_rows"
-        ),
+            F.when(
 
-        invalid_count(
+                F.col("account_id").isNull()
 
-            F.to_date("target_outcome_end_date_3m")
-            < F.to_date("target_outcome_start_date"),
+                | F.col("as_of_date").isNull(),
 
-            "invalid_outcome_end_rows"
-        ),
+                1
 
-        invalid_count(
+            ).otherwise(0)
 
-            F.to_date("target_outcome_end_date_3m")
-            <= F.to_date("as_of_date"),
+        ).alias("null_keys"),
 
-            "invalid_snapshot_end_rows"
-        ),
+        F.sum(
 
-        invalid_count(
+            F.when(
 
-            F.to_date("source_coverage_end_date")
-            < F.to_date("target_outcome_end_date_3m"),
+                F.col(LABEL_COLUMN).isNull()
 
-            "incomplete_outcome_coverage_rows"
-        ),
+                | F.isnan(F.col(LABEL_COLUMN))
 
-        invalid_count(
+                | ~F.col(LABEL_COLUMN).isin(0.0, 1.0),
 
-            ~F.col(
-                "is_outcome_observable"
-            ).cast("boolean"),
+                1
 
-            "unobservable_outcome_rows"
-        ),
+            ).otherwise(0)
 
-        invalid_count(
+        ).alias("invalid_labels"),
 
-            ~F.col(
-                "is_supervised_split"
-            ).cast("boolean"),
+        F.sum(
 
-            "invalid_supervised_split_rows"
+            F.when(
+
+                ~F.col(LABEL_COLUMN).eqNullSafe(
+
+                    F.col("_split_test_label")
+                ),
+
+                1
+
+            ).otherwise(0)
+
+        ).alias("label_mismatches"),
+
+        F.sum(
+
+            F.when(
+
+                F.col(LABEL_COLUMN) == 1.0,
+
+                1
+
+            ).otherwise(0)
+
+        ).alias("actual_churn")
+
+    ).first().asDict()
+
+    print(label_stats)
+
+    assert label_stats["row_count"] == (
+        EXPECTED_TEST_ROWS
+    )
+
+    assert label_stats["unique_keys"] == (
+        EXPECTED_TEST_ROWS
+    )
+
+    assert label_stats["null_keys"] == 0
+
+    assert label_stats["invalid_labels"] == 0
+
+    assert label_stats["label_mismatches"] == 0
+
+    assert 0 < label_stats["actual_churn"] < (
+        EXPECTED_TEST_ROWS
+    )
+
+    print("TEST label verification: PASSED")
+
+    # --------------------------------------------------
+    # 6. Build feature-only TEST input
+    # --------------------------------------------------
+
+    excluded_columns = [
+
+        name for name in features.columns
+
+        if (
+
+            name.lower().startswith("target_")
+
+            or name.lower().startswith("label_")
+
+            or name.lower() == "label"
+
+            or name.lower() in {
+
+                "_evaluation_split",
+
+                "_split_label",
+
+                "split_type"
+            }
+        )
+    ]
+
+    raw_test = (
+
+        features
+
+        .drop(*excluded_columns)
+
+        .join(
+
+            test_keys,
+
+            KEY_COLUMNS,
+
+            "left_semi"
         )
     )
-)
 
-print("\n=== ACTUAL OUTCOME WINDOW AND COVERAGE ===")
+    print("\n=== TEST SCORING STARTED ===")
 
-outcome_rows = outcome_summary.collect()
+    print("Prediction horizon:", PREDICTION_HORIZON)
 
-display(
+    print("Decision threshold:", SELECTED_THRESHOLD)
 
-    spark.createDataFrame(
+    print("Expected records:", EXPECTED_TEST_ROWS)
 
-        outcome_rows,
+    print("Reserved QA data: EXCLUDED")
 
-        schema=outcome_summary.schema
-    )
-)
+    # --------------------------------------------------
+    # 7. Apply complete saved pipeline
+    # --------------------------------------------------
 
-summary_by_split = {
+    predictions = (
 
-    row["_split"]: row.asDict()
+        selected_pipeline
 
-    for row in outcome_rows
-}
+        .transform(raw_test)
 
-expected_counts = {
+        .select(
 
-    "TRAIN": 8298008,
+            *KEY_COLUMNS,
 
-    "VALIDATION": 1750292,
+            vector_to_array(
 
-    "TEST": 1689119
-}
+                F.col(PROBABILITY_COLUMN)
 
-for split_name, expected in expected_counts.items():
-
-    assert split_name in summary_by_split
-
-    assert (
-
-        summary_by_split[split_name]["row_count"]
-
-        == expected
+            )[1].cast("double").alias(SCORE_COLUMN)
+        )
     )
 
-train_validation_separated = (
+    # Attach labels only after inference.
 
-    summary_by_split["TRAIN"]["last_outcome_end"]
+    scored_test = (
 
-    < summary_by_split["VALIDATION"]["first_snapshot"]
-)
+        predictions
 
-validation_test_separated = (
+        .join(
 
-    summary_by_split["VALIDATION"]["last_outcome_end"]
+            test_labels.select(
 
-    < summary_by_split["TEST"]["first_snapshot"]
-)
+                *KEY_COLUMNS,
 
-invalid_fields = [
+                LABEL_COLUMN
+            ),
 
-    "invalid_outcome_start_rows",
+            KEY_COLUMNS,
 
-    "invalid_outcome_end_rows",
+            "inner"
+        )
 
-    "invalid_snapshot_end_rows",
+        .withColumn(
 
-    "incomplete_outcome_coverage_rows",
+            "_predicted_churn",
 
-    "unobservable_outcome_rows",
+            F.when(
 
-    "invalid_supervised_split_rows"
-]
+                F.col(SCORE_COLUMN) >= (
+                    SELECTED_THRESHOLD
+                ),
 
-outcome_metadata_passed = all(
+                1
 
-    row[field] == 0
+            ).otherwise(0)
+        )
 
-    for row in outcome_rows
-
-    for field in invalid_fields
-)
-
-assert train_validation_separated, (
-    "TRAIN / VALIDATION outcome overlap"
-)
-
-assert validation_test_separated, (
-    "VALIDATION / TEST outcome overlap"
-)
-
-# --------------------------------------------------
-# 8. Verify final model output schema
-# --------------------------------------------------
-
-probability_column = estimator.getProbabilityCol()
-
-assert probability_column in probe.columns
-
-print("\nProbability output column:")
-
-print(probability_column)
-
-print("Full scoring schema verification: PASSED")
-
-# --------------------------------------------------
-# 9. Recheck table versions
-# --------------------------------------------------
-
-for table_name, expected in EXPECTED_VERSIONS.items():
-
-    current = int(
-
-        spark.sql(
-
-            f"DESCRIBE HISTORY {table_name} LIMIT 1"
-
-        ).first()["version"]
+        .persist(StorageLevel.DISK_ONLY)
     )
 
-    assert current == expected
+    print("Materializing TEST prediction results...")
 
-# --------------------------------------------------
-# 10. Final summary
-# --------------------------------------------------
+    # --------------------------------------------------
+    # 8. Verify TEST scoring completeness
+    # --------------------------------------------------
 
-print("\n" + "=" * 80)
+    score_stats = scored_test.agg(
 
-print("CORRECTED PIPELINE PRECHECK COMPLETED")
+        F.count("*").alias("scored_rows"),
 
-print("=" * 80)
+        F.countDistinct(
 
-print("All pipeline stages: PASSED")
+            F.struct(
 
-print("Missing model input columns: 0")
+                *[
 
-print("Model vector dimension: 546")
+                    F.col(key)
 
-print("Model scoring schema: PASSED")
+                    for key in KEY_COLUMNS
+                ]
+            )
 
-print("Temporal population verification: PASSED")
+        ).alias("unique_keys"),
 
-print(
-    "TRAIN / VALIDATION outcome separation:",
-    train_validation_separated
-)
+        F.sum(
 
-print(
-    "VALIDATION / TEST outcome separation:",
-    validation_test_separated
-)
+            F.when(
 
-print(
-    "Outcome metadata verification:",
-    outcome_metadata_passed
-)
+                F.col(SCORE_COLUMN).isNull()
 
-print(
-    "Direct leakage candidates:",
-    len(direct_leakage_candidates)
-)
+                | F.isnan(F.col(SCORE_COLUMN))
 
-print(
-    "Manual lineage review candidates:",
-    len(review_candidates)
-)
+                | (F.col(SCORE_COLUMN) < 0.0)
 
-print("Full source-level leakage audit: PENDING")
+                | (F.col(SCORE_COLUMN) > 1.0),
 
-print("Independent TEST scoring: NOT EXECUTED")
+                1
 
-print("Models trained: 0")
+            ).otherwise(0)
 
-print("Models registered: 0")
+        ).alias("invalid_scores"),
 
-print("Tables modified: 0")
+        F.min(SCORE_COLUMN).alias("minimum_score"),
 
-print(
+        F.max(SCORE_COLUMN).alias("maximum_score")
 
-    "Total runtime (minutes):",
+    ).first().asDict()
 
-    round((time.time() - start_time) / 60, 2)
-)
+    print("\n=== SCORING COMPLETENESS ===")
 
-print("=" * 80)
+    print(score_stats)
 
-assert outcome_metadata_passed, (
-    "Outcome metadata requires investigation"
-)
+    assert score_stats["scored_rows"] == (
+        EXPECTED_TEST_ROWS
+    )
 
-assert not direct_leakage_candidates, (
-    "Direct leakage candidates require investigation"
-)
+    assert score_stats["unique_keys"] == (
+        EXPECTED_TEST_ROWS
+    )
+
+    assert score_stats["invalid_scores"] == 0
+
+    print("TEST scoring completeness: PASSED")
+
+    # --------------------------------------------------
+    # 9. Confusion matrix by snapshot
+    # --------------------------------------------------
+
+    monthly_counts = (
+
+        scored_test
+
+        .groupBy("as_of_date")
+
+        .agg(
+
+            F.count("*").alias("population"),
+
+            F.sum(
+
+                F.when(
+
+                    (F.col(LABEL_COLUMN) == 1)
+
+                    &
+
+                    (F.col("_predicted_churn") == 1),
+
+                    1
+
+                ).otherwise(0)
+
+            ).alias("tp"),
+
+            F.sum(
+
+                F.when(
+
+                    (F.col(LABEL_COLUMN) == 0)
+
+                    &
+
+                    (F.col("_predicted_churn") == 1),
+
+                    1
+
+                ).otherwise(0)
+
+            ).alias("fp"),
+
+            F.sum(
+
+                F.when(
+
+                    (F.col(LABEL_COLUMN) == 1)
+
+                    &
+
+                    (F.col("_predicted_churn") == 0),
+
+                    1
+
+                ).otherwise(0)
+
+            ).alias("fn"),
+
+            F.sum(
+
+                F.when(
+
+                    (F.col(LABEL_COLUMN) == 0)
+
+                    &
+
+                    (F.col("_predicted_churn") == 0),
+
+                    1
+
+                ).otherwise(0)
+
+            ).alias("tn")
+        )
+
+        .orderBy("as_of_date")
+
+        .collect()
+    )
+
+    actual_snapshot_counts = {
+
+        str(row["as_of_date"]): int(row["population"])
+
+        for row in monthly_counts
+    }
+
+    assert actual_snapshot_counts == (
+        EXPECTED_SNAPSHOT_COUNTS
+    )
+
+    # --------------------------------------------------
+    # 10. Calculate classification metrics
+    # --------------------------------------------------
+
+    def safe_divide(numerator, denominator):
+
+        return (
+
+            numerator / denominator
+
+            if denominator > 0
+
+            else 0.0
+        )
+
+
+    def calculate_metrics(
+
+        snapshot,
+
+        tp,
+
+        fp,
+
+        fn,
+
+        tn
+    ):
+
+        precision = safe_divide(tp, tp + fp)
+
+        recall = safe_divide(tp, tp + fn)
+
+        f1 = safe_divide(
+
+            2 * precision * recall,
+
+            precision + recall
+        )
+
+        f2 = safe_divide(
+
+            5 * precision * recall,
+
+            4 * precision + recall
+        )
+
+        population = tp + fp + fn + tn
+
+        return {
+
+            "snapshot": snapshot,
+
+            "population": population,
+
+            "actual_churn": tp + fn,
+
+            "predicted_churn": tp + fp,
+
+            "tp": tp,
+
+            "fp": fp,
+
+            "fn": fn,
+
+            "tn": tn,
+
+            "precision": precision,
+
+            "recall": recall,
+
+            "f1": f1,
+
+            "f2": f2,
+
+            "accuracy": safe_divide(
+
+                tp + tn,
+
+                population
+            ),
+
+            "false_negative_rate": safe_divide(
+
+                fn,
+
+                tp + fn
+            ),
+
+            "predicted_churn_pct": safe_divide(
+
+                100 * (tp + fp),
+
+                population
+            )
+        }
+
+
+    monthly_results = [
+
+        calculate_metrics(
+
+            str(row["as_of_date"]),
+
+            int(row["tp"]),
+
+            int(row["fp"]),
+
+            int(row["fn"]),
+
+            int(row["tn"])
+        )
+
+        for row in monthly_counts
+    ]
+
+    total_result = calculate_metrics(
+
+        "OVERALL_TEST",
+
+        sum(row["tp"] for row in monthly_results),
+
+        sum(row["fp"] for row in monthly_results),
+
+        sum(row["fn"] for row in monthly_results),
+
+        sum(row["tn"] for row in monthly_results)
+    )
+
+    assert total_result["population"] == (
+        EXPECTED_TEST_ROWS
+    )
+
+    assert total_result["actual_churn"] == (
+        label_stats["actual_churn"]
+    )
+
+    # --------------------------------------------------
+    # 11. Calculate PR-AUC and ROC-AUC
+    # --------------------------------------------------
+
+    print("\nCalculating TEST PR-AUC and ROC-AUC...")
+
+    evaluator = BinaryClassificationEvaluator(
+
+        labelCol=LABEL_COLUMN,
+
+        rawPredictionCol=SCORE_COLUMN,
+
+        numBins=1000,
+
+        metricName="areaUnderPR"
+    )
+
+    test_pr_auc = evaluator.evaluate(scored_test)
+
+    test_roc_auc = evaluator.evaluate(
+
+        scored_test,
+
+        {
+
+            evaluator.metricName: "areaUnderROC"
+        }
+    )
+
+    total_result["pr_auc"] = test_pr_auc
+
+    total_result["roc_auc"] = test_roc_auc
+
+    # --------------------------------------------------
+    # 12. Compare validation vs independent TEST
+    # --------------------------------------------------
+
+    comparison = []
+
+    for metric in [
+
+        "precision",
+
+        "recall",
+
+        "f1",
+
+        "f2",
+
+        "pr_auc",
+
+        "roc_auc",
+
+        "accuracy"
+    ]:
+
+        validation_value = float(
+
+            run.data.metrics[metric]
+        )
+
+        test_value = float(
+
+            total_result[metric]
+        )
+
+        comparison.append({
+
+            "metric": metric,
+
+            "validation": validation_value,
+
+            "independent_test": test_value,
+
+            "difference": (
+
+                test_value - validation_value
+            )
+        })
+
+    print("\n=== TEST RESULTS BY SNAPSHOT ===")
+
+    display(
+
+        spark.createDataFrame(monthly_results)
+    )
+
+    print("\n=== OVERALL INDEPENDENT TEST RESULTS ===")
+
+    display(
+
+        spark.createDataFrame([total_result])
+    )
+
+    print("\n=== VALIDATION VS INDEPENDENT TEST ===")
+
+    display(
+
+        spark.createDataFrame(comparison)
+    )
+
+    # --------------------------------------------------
+    # 13. Business benchmark checks
+    # --------------------------------------------------
+
+    benchmark_results = {
+
+        "precision_60_met": (
+
+            total_result["precision"] >= 0.60
+        ),
+
+        "recall_70_met": (
+
+            total_result["recall"] >= 0.70
+        ),
+
+        "f2_067_met": (
+
+            total_result["f2"] >= 0.67
+        ),
+
+        "pr_auc_060_met": (
+
+            test_pr_auc >= 0.60
+        ),
+
+        "roc_auc_085_met": (
+
+            test_roc_auc >= 0.85
+        )
+    }
+
+    print("\n=== INDEPENDENT TEST BENCHMARKS ===")
+
+    print(
+
+        json.dumps(
+
+            benchmark_results,
+
+            indent=2
+        )
+    )
+
+    # --------------------------------------------------
+    # 14. Reverify source table versions
+    # --------------------------------------------------
+
+    verify_versions()
+
+    INDEPENDENT_TEST_RESULT = {
+
+        "run_id": RUN_ID,
+
+        "model_uri": MODEL_URI,
+
+        "threshold": SELECTED_THRESHOLD,
+
+        "prediction_horizon_months": 3,
+
+        "test_metrics": total_result,
+
+        "monthly_results": monthly_results,
+
+        "benchmark_results": benchmark_results,
+
+        "test_completed": True,
+
+        "source_level_leakage_audit_completed": False,
+
+        "production_approved": False
+    }
+
+    print("\n" + "=" * 80)
+
+    print("INDEPENDENT TEST EVALUATION COMPLETED")
+
+    print("=" * 80)
+
+    print("Selected model: Random Forest")
+
+    print("Prediction horizon: 3 months")
+
+    print("Frozen threshold:", SELECTED_THRESHOLD)
+
+    print("TEST records:", total_result["population"])
+
+    print("Actual churn:", total_result["actual_churn"])
+
+    print("True positives:", total_result["tp"])
+
+    print("False positives:", total_result["fp"])
+
+    print("False negatives:", total_result["fn"])
+
+    print("True negatives:", total_result["tn"])
+
+    print("Precision:", total_result["precision"])
+
+    print("Recall:", total_result["recall"])
+
+    print("F1:", total_result["f1"])
+
+    print("F2:", total_result["f2"])
+
+    print("PR-AUC:", test_pr_auc)
+
+    print("ROC-AUC:", test_roc_auc)
+
+    print(
+
+        "All benchmarks achieved:",
+
+        all(benchmark_results.values())
+    )
+
+    print("Reserved QA scored: NO")
+
+    print("Threshold modified: NO")
+
+    print("Models trained: 0")
+
+    print("Models registered: 0")
+
+    print("Tables modified: 0")
+
+    print(
+
+        "Total runtime (minutes):",
+
+        round((time.time() - start_time) / 60, 2)
+    )
+
+    print("=" * 80)
+
+finally:
+
+    if scored_test is not None:
+
+        scored_test.unpersist()
+
+    test_labels.unpersist()
+
+    print("Persisted TEST datasets released")
