@@ -1,40 +1,22 @@
-# CELL 51
-# Independent temporal TEST evaluation
-# Random Forest Optuna - 3 month horizon
-#
-# Frozen threshold: 0.036
-# No model retraining
-# No hyperparameter tuning
-# No threshold optimization
+# CELL 52
+# Validation vs TEST feature drift diagnosis
+# Read-only / no retraining / no scoring
+# No threshold tuning
 # No model registration
-# No output table writes
 # Reserved QA data excluded
 
 import time
-import json
 import math
-
-import mlflow
+import pandas as pd
 import mlflow.spark
 
-from mlflow.tracking import MlflowClient
-
 from pyspark.sql import functions as F
-from pyspark import StorageLevel
 
-from pyspark.ml.functions import vector_to_array
-
-from pyspark.ml.evaluation import (
-    BinaryClassificationEvaluator
-)
+from mlflow.tracking import MlflowClient
 
 start_time = time.time()
 
 client = MlflowClient()
-
-# --------------------------------------------------
-# 1. Frozen model configuration
-# --------------------------------------------------
 
 RUN_ID = "b9fdb8070a684c5ca0a6104297cb3fa6"
 
@@ -42,56 +24,19 @@ MODEL_URI = (
     f"runs:/{RUN_ID}/rf_optuna_full_pipeline"
 )
 
-SELECTED_THRESHOLD = 0.036
-
-PREDICTION_HORIZON = 3
-
-EXPECTED_TEST_ROWS = 1689119
-
-EXPECTED_SNAPSHOT_COUNTS = {
-
-    "2025-10-31": 842259,
-
-    "2025-11-30": 846860
-}
-
-KEY_COLUMNS = [
-
-    "account_id",
-
-    "as_of_date"
-]
-
-TARGET_COLUMN = "target_churn_3m"
-
-LABEL_COLUMN = "_test_label"
-
-SCORE_COLUMN = "_churn_score"
-
 run = client.get_run(RUN_ID)
 
 params = run.data.params
 
-assert run.info.status == "FINISHED"
-
-assert run.data.tags.get(
-    "candidate_complete"
-) == "true"
-
-assert math.isclose(
-
-    float(params["selected_threshold"]),
-
-    SELECTED_THRESHOLD,
-
-    abs_tol=1e-10
-)
-
 FEATURE_TABLE = params["feature_source_table"]
+
+SPLIT_TABLE = params["temporal_split_table"]
 
 GROUND_TRUTH_TABLE = params["ground_truth_table"]
 
-SPLIT_TABLE = params["temporal_split_table"]
+KEY_COLUMNS = ["account_id", "as_of_date"]
+
+TARGET_COLUMN = "target_churn_3m"
 
 EXPECTED_VERSIONS = {
 
@@ -103,7 +48,7 @@ EXPECTED_VERSIONS = {
 }
 
 # --------------------------------------------------
-# 2. Verify current table versions
+# 1. Verify dataset versions
 # --------------------------------------------------
 
 def verify_versions():
@@ -115,902 +60,623 @@ def verify_versions():
         current = int(
 
             spark.sql(
+
                 f"DESCRIBE HISTORY "
                 f"{table_name} LIMIT 1"
+
             ).first()["version"]
         )
 
         assert current == expected, (
-
-            f"Dataset version mismatch: "
-
-            f"{table_name}"
+            f"Version changed: {table_name}"
         )
 
-        print(
+        print(table_name, current, "PASSED")
 
-            table_name,
-
-            "| Version:",
-
-            current,
-
-            "| PASSED"
-        )
-
-
-print("=== DATASET VERSION VERIFICATION ===")
 
 verify_versions()
 
 # --------------------------------------------------
-# 3. Load selected model
+# 2. Load source data
 # --------------------------------------------------
 
-selected_pipeline = mlflow.spark.load_model(
+features = spark.read.table(FEATURE_TABLE)
 
-    MODEL_URI
-)
+temporal_split = spark.read.table(SPLIT_TABLE)
 
-estimator = selected_pipeline.stages[-1]
-
-assert estimator.numFeatures == 546
-
-PROBABILITY_COLUMN = (
-    estimator.getProbabilityCol()
-)
-
-print("\n=== SELECTED MODEL ===")
-
-print("Algorithm: Random Forest")
-
-print("Model URI:", MODEL_URI)
-
-print("Threshold:", SELECTED_THRESHOLD)
-
-print("Feature vector dimension:", 546)
-
-print("Saved pipeline loading: PASSED")
-
-# --------------------------------------------------
-# 4. Isolate internal TEST assignments
-# --------------------------------------------------
-
-features = spark.read.table(
-
-    FEATURE_TABLE
-)
-
-ground_truth = spark.read.table(
-
-    GROUND_TRUTH_TABLE
-)
-
-temporal_split = spark.read.table(
-
-    SPLIT_TABLE
-)
-
-test_assignments = (
+assignments = (
 
     temporal_split
 
+    .withColumn(
+
+        "_split",
+
+        F.upper(F.trim(F.col("split_type")))
+    )
+
     .filter(
 
-        F.upper(
+        F.col("_split").isin(
 
-            F.trim(F.col("split_type"))
+            "TRAIN",
 
-        ) == "TEST"
+            "VALIDATION",
+
+            "TEST"
+        )
     )
 
     .select(
 
         *KEY_COLUMNS,
 
+        "_split",
+
         F.col(TARGET_COLUMN)
 
         .cast("double")
 
-        .alias("_split_test_label")
+        .alias("_actual_churn")
     )
 )
 
-# Only internal TEST is selected.
-# TRAIN, VALIDATION, EXCLUDED and QA are not scored.
-
-test_keys = test_assignments.select(
-
-    *KEY_COLUMNS
-)
-
 # --------------------------------------------------
-# 5. Reconcile TEST ground truth
+# 3. Churn prevalence by historical snapshot
 # --------------------------------------------------
 
-ground_truth_labels = ground_truth.select(
+print("\n=== MONTHLY CHURN PREVALENCE ===")
 
-    *KEY_COLUMNS,
+monthly_population = (
 
-    F.col(TARGET_COLUMN)
+    assignments
 
-    .cast("double")
+    .groupBy(
 
-    .alias(LABEL_COLUMN)
+        "_split",
+
+        "as_of_date"
+    )
+
+    .agg(
+
+        F.count("*").alias("population"),
+
+        F.sum("_actual_churn").alias(
+            "actual_churn"
+        ),
+
+        F.avg("_actual_churn").alias(
+            "actual_churn_rate"
+        )
+    )
+
+    .orderBy("as_of_date")
 )
 
-test_labels = (
+display(monthly_population)
 
-    test_assignments
+# --------------------------------------------------
+# 4. Retrieve actual model input columns
+# --------------------------------------------------
+
+pipeline = mlflow.spark.load_model(MODEL_URI)
+
+numeric_features = []
+
+categorical_features = []
+
+for stage in pipeline.stages:
+
+    stage_name = stage.__class__.__name__
+
+    if stage_name == "ImputerModel":
+
+        numeric_features.extend(
+
+            stage.getInputCols()
+        )
+
+    elif stage_name == "StringIndexerModel":
+
+        if stage.isSet(stage.inputCols):
+
+            categorical_features.extend(
+
+                stage.getInputCols()
+            )
+
+        elif stage.isSet(stage.inputCol):
+
+            categorical_features.append(
+
+                stage.getInputCol()
+            )
+
+numeric_features = sorted(
+
+    set(numeric_features)
+)
+
+categorical_features = sorted(
+
+    set(categorical_features)
+)
+
+all_features = sorted(
+
+    set(numeric_features)
+
+    | set(categorical_features)
+)
+
+missing_features = sorted(
+
+    set(all_features) - set(features.columns)
+)
+
+assert not missing_features, (
+
+    f"Missing model inputs: {missing_features}"
+)
+
+print("\nNumerical model inputs:", len(numeric_features))
+
+print("Categorical model inputs:", len(categorical_features))
+
+# --------------------------------------------------
+# 5. Select validation and TEST features only
+# --------------------------------------------------
+
+comparison_keys = (
+
+    assignments
+
+    .filter(
+
+        F.col("_split").isin(
+
+            "VALIDATION",
+
+            "TEST"
+        )
+    )
+
+    .select(
+
+        *KEY_COLUMNS,
+
+        "_split"
+    )
+)
+
+comparison_data = (
+
+    features
+
+    .select(
+
+        *KEY_COLUMNS,
+
+        *all_features
+    )
 
     .join(
 
-        ground_truth_labels,
+        comparison_keys,
 
         KEY_COLUMNS,
 
-        "left"
+        "inner"
     )
-
-    .persist(StorageLevel.DISK_ONLY)
 )
 
-scored_test = None
+# --------------------------------------------------
+# 6. Numeric feature statistics
+# --------------------------------------------------
 
-try:
+aggregations = [
 
-    print("\n=== TEST LABEL VERIFICATION ===")
+    F.count("*").alias("_rows")
+]
 
-    label_stats = test_labels.agg(
+for name in numeric_features:
 
-        F.count("*").alias("row_count"),
+    value = F.col(name).cast("double")
 
-        F.countDistinct(
+    missing = (
 
-            F.struct(
+        value.isNull()
 
-                *[
+        | F.isnan(value)
 
-                    F.col(key)
-
-                    for key in KEY_COLUMNS
-                ]
-            )
-
-        ).alias("unique_keys"),
-
-        F.sum(
-
-            F.when(
-
-                F.col("account_id").isNull()
-
-                | F.col("as_of_date").isNull(),
-
-                1
-
-            ).otherwise(0)
-
-        ).alias("null_keys"),
-
-        F.sum(
-
-            F.when(
-
-                F.col(LABEL_COLUMN).isNull()
-
-                | F.isnan(F.col(LABEL_COLUMN))
-
-                | ~F.col(LABEL_COLUMN).isin(0.0, 1.0),
-
-                1
-
-            ).otherwise(0)
-
-        ).alias("invalid_labels"),
-
-        F.sum(
-
-            F.when(
-
-                ~F.col(LABEL_COLUMN).eqNullSafe(
-
-                    F.col("_split_test_label")
-                ),
-
-                1
-
-            ).otherwise(0)
-
-        ).alias("label_mismatches"),
-
-        F.sum(
-
-            F.when(
-
-                F.col(LABEL_COLUMN) == 1.0,
-
-                1
-
-            ).otherwise(0)
-
-        ).alias("actual_churn")
-
-    ).first().asDict()
-
-    print(label_stats)
-
-    assert label_stats["row_count"] == (
-        EXPECTED_TEST_ROWS
+        | (F.abs(value) == float("inf"))
     )
 
-    assert label_stats["unique_keys"] == (
-        EXPECTED_TEST_ROWS
+    clean_value = F.when(
+
+        ~missing,
+
+        value
     )
 
-    assert label_stats["null_keys"] == 0
+    aggregations.extend([
 
-    assert label_stats["invalid_labels"] == 0
+        F.avg(
 
-    assert label_stats["label_mismatches"] == 0
+            F.when(missing, 1.0)
 
-    assert 0 < label_stats["actual_churn"] < (
-        EXPECTED_TEST_ROWS
+            .otherwise(0.0)
+
+        ).alias(f"{name}__null_rate"),
+
+        F.avg(
+
+            F.when(clean_value == 0.0, 1.0)
+
+            .when(clean_value.isNotNull(), 0.0)
+
+        ).alias(f"{name}__zero_rate"),
+
+        F.avg(clean_value).alias(
+
+            f"{name}__mean"
+        ),
+
+        F.stddev_pop(clean_value).alias(
+
+            f"{name}__stddev"
+        )
+    ])
+
+# --------------------------------------------------
+# 7. Categorical feature statistics
+# --------------------------------------------------
+
+for name in categorical_features:
+
+    value = F.trim(
+
+        F.col(name).cast("string")
     )
 
-    print("TEST label verification: PASSED")
+    aggregations.extend([
 
-    # --------------------------------------------------
-    # 6. Build feature-only TEST input
-    # --------------------------------------------------
+        F.avg(
 
-    excluded_columns = [
+            F.when(
 
-        name for name in features.columns
+                value.isNull() | (value == ""),
+
+                1.0
+
+            ).otherwise(0.0)
+
+        ).alias(f"{name}__null_rate"),
+
+        F.approx_count_distinct(value).alias(
+
+            f"{name}__distinct_count"
+        )
+    ])
+
+print("\n=== CALCULATING FEATURE DRIFT ===")
+
+statistics = (
+
+    comparison_data
+
+    .groupBy("_split")
+
+    .agg(*aggregations)
+
+    .collect()
+)
+
+stats_by_split = {
+
+    row["_split"]: row.asDict()
+
+    for row in statistics
+}
+
+validation = stats_by_split["VALIDATION"]
+
+test = stats_by_split["TEST"]
+
+assert validation["_rows"] == 1750292
+
+assert test["_rows"] == 1689119
+
+# --------------------------------------------------
+# 8. Calculate feature drift indicators
+# --------------------------------------------------
+
+def difference(a, b):
+
+    if a is None or b is None:
+
+        return None
+
+    return b - a
+
+
+numeric_results = []
+
+for name in numeric_features:
+
+    val_null = validation[f"{name}__null_rate"]
+
+    test_null = test[f"{name}__null_rate"]
+
+    val_zero = validation[f"{name}__zero_rate"]
+
+    test_zero = test[f"{name}__zero_rate"]
+
+    val_mean = validation[f"{name}__mean"]
+
+    test_mean = test[f"{name}__mean"]
+
+    val_std = validation[f"{name}__stddev"]
+
+    null_shift = difference(val_null, test_null)
+
+    zero_shift = difference(val_zero, test_zero)
+
+    mean_shift = difference(val_mean, test_mean)
+
+    standardized_mean_shift = (
+
+        abs(mean_shift) / val_std
 
         if (
 
-            name.lower().startswith("target_")
+            mean_shift is not None
 
-            or name.lower().startswith("label_")
+            and val_std is not None
 
-            or name.lower() == "label"
-
-            or name.lower() in {
-
-                "_evaluation_split",
-
-                "_split_label",
-
-                "split_type"
-            }
-        )
-    ]
-
-    raw_test = (
-
-        features
-
-        .drop(*excluded_columns)
-
-        .join(
-
-            test_keys,
-
-            KEY_COLUMNS,
-
-            "left_semi"
-        )
-    )
-
-    print("\n=== TEST SCORING STARTED ===")
-
-    print("Prediction horizon:", PREDICTION_HORIZON)
-
-    print("Decision threshold:", SELECTED_THRESHOLD)
-
-    print("Expected records:", EXPECTED_TEST_ROWS)
-
-    print("Reserved QA data: EXCLUDED")
-
-    # --------------------------------------------------
-    # 7. Apply complete saved pipeline
-    # --------------------------------------------------
-
-    predictions = (
-
-        selected_pipeline
-
-        .transform(raw_test)
-
-        .select(
-
-            *KEY_COLUMNS,
-
-            vector_to_array(
-
-                F.col(PROBABILITY_COLUMN)
-
-            )[1].cast("double").alias(SCORE_COLUMN)
-        )
-    )
-
-    # Attach labels only after inference.
-
-    scored_test = (
-
-        predictions
-
-        .join(
-
-            test_labels.select(
-
-                *KEY_COLUMNS,
-
-                LABEL_COLUMN
-            ),
-
-            KEY_COLUMNS,
-
-            "inner"
+            and val_std > 1e-12
         )
 
-        .withColumn(
-
-            "_predicted_churn",
-
-            F.when(
-
-                F.col(SCORE_COLUMN) >= (
-                    SELECTED_THRESHOLD
-                ),
-
-                1
-
-            ).otherwise(0)
-        )
-
-        .persist(StorageLevel.DISK_ONLY)
+        else None
     )
 
-    print("Materializing TEST prediction results...")
+    alerts = []
 
-    # --------------------------------------------------
-    # 8. Verify TEST scoring completeness
-    # --------------------------------------------------
+    if (
 
-    score_stats = scored_test.agg(
+        null_shift is not None
 
-        F.count("*").alias("scored_rows"),
-
-        F.countDistinct(
-
-            F.struct(
-
-                *[
-
-                    F.col(key)
-
-                    for key in KEY_COLUMNS
-                ]
-            )
-
-        ).alias("unique_keys"),
-
-        F.sum(
-
-            F.when(
-
-                F.col(SCORE_COLUMN).isNull()
-
-                | F.isnan(F.col(SCORE_COLUMN))
-
-                | (F.col(SCORE_COLUMN) < 0.0)
-
-                | (F.col(SCORE_COLUMN) > 1.0),
-
-                1
-
-            ).otherwise(0)
-
-        ).alias("invalid_scores"),
-
-        F.min(SCORE_COLUMN).alias("minimum_score"),
-
-        F.max(SCORE_COLUMN).alias("maximum_score")
-
-    ).first().asDict()
-
-    print("\n=== SCORING COMPLETENESS ===")
-
-    print(score_stats)
-
-    assert score_stats["scored_rows"] == (
-        EXPECTED_TEST_ROWS
-    )
-
-    assert score_stats["unique_keys"] == (
-        EXPECTED_TEST_ROWS
-    )
-
-    assert score_stats["invalid_scores"] == 0
-
-    print("TEST scoring completeness: PASSED")
-
-    # --------------------------------------------------
-    # 9. Confusion matrix by snapshot
-    # --------------------------------------------------
-
-    monthly_counts = (
-
-        scored_test
-
-        .groupBy("as_of_date")
-
-        .agg(
-
-            F.count("*").alias("population"),
-
-            F.sum(
-
-                F.when(
-
-                    (F.col(LABEL_COLUMN) == 1)
-
-                    &
-
-                    (F.col("_predicted_churn") == 1),
-
-                    1
-
-                ).otherwise(0)
-
-            ).alias("tp"),
-
-            F.sum(
-
-                F.when(
-
-                    (F.col(LABEL_COLUMN) == 0)
-
-                    &
-
-                    (F.col("_predicted_churn") == 1),
-
-                    1
-
-                ).otherwise(0)
-
-            ).alias("fp"),
-
-            F.sum(
-
-                F.when(
-
-                    (F.col(LABEL_COLUMN) == 1)
-
-                    &
-
-                    (F.col("_predicted_churn") == 0),
-
-                    1
-
-                ).otherwise(0)
-
-            ).alias("fn"),
-
-            F.sum(
-
-                F.when(
-
-                    (F.col(LABEL_COLUMN) == 0)
-
-                    &
-
-                    (F.col("_predicted_churn") == 0),
-
-                    1
-
-                ).otherwise(0)
-
-            ).alias("tn")
-        )
-
-        .orderBy("as_of_date")
-
-        .collect()
-    )
-
-    actual_snapshot_counts = {
-
-        str(row["as_of_date"]): int(row["population"])
-
-        for row in monthly_counts
-    }
-
-    assert actual_snapshot_counts == (
-        EXPECTED_SNAPSHOT_COUNTS
-    )
-
-    # --------------------------------------------------
-    # 10. Calculate classification metrics
-    # --------------------------------------------------
-
-    def safe_divide(numerator, denominator):
-
-        return (
-
-            numerator / denominator
-
-            if denominator > 0
-
-            else 0.0
-        )
-
-
-    def calculate_metrics(
-
-        snapshot,
-
-        tp,
-
-        fp,
-
-        fn,
-
-        tn
+        and abs(null_shift) >= 0.10
     ):
 
-        precision = safe_divide(tp, tp + fp)
+        alerts.append("NULL_RATE_SHIFT")
 
-        recall = safe_divide(tp, tp + fn)
+    if (
 
-        f1 = safe_divide(
+        zero_shift is not None
 
-            2 * precision * recall,
+        and abs(zero_shift) >= 0.10
+    ):
 
-            precision + recall
-        )
+        alerts.append("ZERO_RATE_SHIFT")
 
-        f2 = safe_divide(
+    if (
 
-            5 * precision * recall,
+        standardized_mean_shift is not None
 
-            4 * precision + recall
-        )
+        and standardized_mean_shift >= 0.50
+    ):
 
-        population = tp + fp + fn + tn
+        alerts.append("MEAN_SHIFT")
 
-        return {
+    if (
 
-            "snapshot": snapshot,
+        val_mean is None
 
-            "population": population,
+    ) != (
 
-            "actual_churn": tp + fn,
+        test_mean is None
+    ):
 
-            "predicted_churn": tp + fp,
+        alerts.append("FEATURE_AVAILABILITY_CHANGED")
 
-            "tp": tp,
+    if (
 
-            "fp": fp,
+        val_std is not None
 
-            "fn": fn,
+        and val_std <= 1e-12
 
-            "tn": tn,
+        and mean_shift is not None
 
-            "precision": precision,
+        and abs(mean_shift) > 1e-12
+    ):
 
-            "recall": recall,
+        alerts.append("CONSTANT_FEATURE_CHANGED")
 
-            "f1": f1,
+    numeric_results.append({
 
-            "f2": f2,
+        "feature": name,
 
-            "accuracy": safe_divide(
+        "validation_null_pct": val_null * 100,
 
-                tp + tn,
+        "test_null_pct": test_null * 100,
 
-                population
-            ),
+        "null_shift_pp": (
 
-            "false_negative_rate": safe_divide(
+            null_shift * 100
 
-                fn,
+            if null_shift is not None
 
-                tp + fn
-            ),
-
-            "predicted_churn_pct": safe_divide(
-
-                100 * (tp + fp),
-
-                population
-            )
-        }
-
-
-    monthly_results = [
-
-        calculate_metrics(
-
-            str(row["as_of_date"]),
-
-            int(row["tp"]),
-
-            int(row["fp"]),
-
-            int(row["fn"]),
-
-            int(row["tn"])
-        )
-
-        for row in monthly_counts
-    ]
-
-    total_result = calculate_metrics(
-
-        "OVERALL_TEST",
-
-        sum(row["tp"] for row in monthly_results),
-
-        sum(row["fp"] for row in monthly_results),
-
-        sum(row["fn"] for row in monthly_results),
-
-        sum(row["tn"] for row in monthly_results)
-    )
-
-    assert total_result["population"] == (
-        EXPECTED_TEST_ROWS
-    )
-
-    assert total_result["actual_churn"] == (
-        label_stats["actual_churn"]
-    )
-
-    # --------------------------------------------------
-    # 11. Calculate PR-AUC and ROC-AUC
-    # --------------------------------------------------
-
-    print("\nCalculating TEST PR-AUC and ROC-AUC...")
-
-    evaluator = BinaryClassificationEvaluator(
-
-        labelCol=LABEL_COLUMN,
-
-        rawPredictionCol=SCORE_COLUMN,
-
-        numBins=1000,
-
-        metricName="areaUnderPR"
-    )
-
-    test_pr_auc = evaluator.evaluate(scored_test)
-
-    test_roc_auc = evaluator.evaluate(
-
-        scored_test,
-
-        {
-
-            evaluator.metricName: "areaUnderROC"
-        }
-    )
-
-    total_result["pr_auc"] = test_pr_auc
-
-    total_result["roc_auc"] = test_roc_auc
-
-    # --------------------------------------------------
-    # 12. Compare validation vs independent TEST
-    # --------------------------------------------------
-
-    comparison = []
-
-    for metric in [
-
-        "precision",
-
-        "recall",
-
-        "f1",
-
-        "f2",
-
-        "pr_auc",
-
-        "roc_auc",
-
-        "accuracy"
-    ]:
-
-        validation_value = float(
-
-            run.data.metrics[metric]
-        )
-
-        test_value = float(
-
-            total_result[metric]
-        )
-
-        comparison.append({
-
-            "metric": metric,
-
-            "validation": validation_value,
-
-            "independent_test": test_value,
-
-            "difference": (
-
-                test_value - validation_value
-            )
-        })
-
-    print("\n=== TEST RESULTS BY SNAPSHOT ===")
-
-    display(
-
-        spark.createDataFrame(monthly_results)
-    )
-
-    print("\n=== OVERALL INDEPENDENT TEST RESULTS ===")
-
-    display(
-
-        spark.createDataFrame([total_result])
-    )
-
-    print("\n=== VALIDATION VS INDEPENDENT TEST ===")
-
-    display(
-
-        spark.createDataFrame(comparison)
-    )
-
-    # --------------------------------------------------
-    # 13. Business benchmark checks
-    # --------------------------------------------------
-
-    benchmark_results = {
-
-        "precision_60_met": (
-
-            total_result["precision"] >= 0.60
+            else None
         ),
 
-        "recall_70_met": (
+        "validation_zero_pct": (
 
-            total_result["recall"] >= 0.70
+            val_zero * 100
+
+            if val_zero is not None
+
+            else None
         ),
 
-        "f2_067_met": (
+        "test_zero_pct": (
 
-            total_result["f2"] >= 0.67
+            test_zero * 100
+
+            if test_zero is not None
+
+            else None
         ),
 
-        "pr_auc_060_met": (
+        "validation_mean": val_mean,
 
-            test_pr_auc >= 0.60
+        "test_mean": test_mean,
+
+        "standardized_mean_shift": (
+
+            standardized_mean_shift
         ),
 
-        "roc_auc_085_met": (
+        "alert_count": len(alerts),
 
-            test_roc_auc >= 0.85
+        "drift_alerts": ", ".join(alerts)
+    })
+
+numeric_drift_df = pd.DataFrame(
+
+    numeric_results
+)
+
+numeric_drift_df = numeric_drift_df.sort_values(
+
+    [
+
+        "alert_count",
+
+        "standardized_mean_shift"
+    ],
+
+    ascending=False
+)
+
+print("\n=== NUMERICAL FEATURE DRIFT ===")
+
+display(numeric_drift_df)
+
+# --------------------------------------------------
+# 9. Categorical feature drift
+# --------------------------------------------------
+
+categorical_results = []
+
+for name in categorical_features:
+
+    categorical_results.append({
+
+        "feature": name,
+
+        "validation_null_pct": (
+
+            validation[f"{name}__null_rate"] * 100
+        ),
+
+        "test_null_pct": (
+
+            test[f"{name}__null_rate"] * 100
+        ),
+
+        "validation_distinct_count": (
+
+            validation[f"{name}__distinct_count"]
+        ),
+
+        "test_distinct_count": (
+
+            test[f"{name}__distinct_count"]
         )
-    }
+    })
 
-    print("\n=== INDEPENDENT TEST BENCHMARKS ===")
+print("\n=== CATEGORICAL FEATURE DRIFT ===")
 
-    print(
+display(
 
-        json.dumps(
+    pd.DataFrame(categorical_results)
+)
 
-            benchmark_results,
+# --------------------------------------------------
+# 10. Important business feature diagnostics
+# --------------------------------------------------
 
-            indent=2
-        )
+priority_patterns = (
+
+    r"investment_value|balance|fum|"
+
+    r"contribution|partial_rollover|"
+
+    r"withdrawal|tenure|transfer_intent|"
+
+    r"days_since|death_cover"
+)
+
+priority_features = numeric_drift_df[
+
+    numeric_drift_df["feature"].str.contains(
+
+        priority_patterns,
+
+        case=False,
+
+        regex=True
     )
+]
 
-    # --------------------------------------------------
-    # 14. Reverify source table versions
-    # --------------------------------------------------
+print("\n=== PRIORITY BUSINESS FEATURES ===")
 
-    verify_versions()
+display(priority_features)
 
-    INDEPENDENT_TEST_RESULT = {
+# --------------------------------------------------
+# 11. Final summary
+# --------------------------------------------------
 
-        "run_id": RUN_ID,
+verify_versions()
 
-        "model_uri": MODEL_URI,
+flagged_features = numeric_drift_df[
 
-        "threshold": SELECTED_THRESHOLD,
+    numeric_drift_df["alert_count"] > 0
+]
 
-        "prediction_horizon_months": 3,
+print("\n" + "=" * 80)
 
-        "test_metrics": total_result,
+print("FEATURE DRIFT DIAGNOSIS COMPLETED")
 
-        "monthly_results": monthly_results,
+print("=" * 80)
 
-        "benchmark_results": benchmark_results,
+print("Validation records:", validation["_rows"])
 
-        "test_completed": True,
+print("TEST records:", test["_rows"])
 
-        "source_level_leakage_audit_completed": False,
+print("Numerical features:", len(numeric_features))
 
-        "production_approved": False
-    }
+print("Categorical features:", len(categorical_features))
 
-    print("\n" + "=" * 80)
+print("Features with drift alerts:", len(flagged_features))
 
-    print("INDEPENDENT TEST EVALUATION COMPLETED")
+print("Source-level leakage audit: PENDING")
 
-    print("=" * 80)
+print("Models trained: 0")
 
-    print("Selected model: Random Forest")
+print("Models scored: 0")
 
-    print("Prediction horizon: 3 months")
+print("Models registered: 0")
 
-    print("Frozen threshold:", SELECTED_THRESHOLD)
+print("Tables modified: 0")
 
-    print("TEST records:", total_result["population"])
+print(
 
-    print("Actual churn:", total_result["actual_churn"])
+    "Total runtime (minutes):",
 
-    print("True positives:", total_result["tp"])
+    round((time.time() - start_time) / 60, 2)
+)
 
-    print("False positives:", total_result["fp"])
-
-    print("False negatives:", total_result["fn"])
-
-    print("True negatives:", total_result["tn"])
-
-    print("Precision:", total_result["precision"])
-
-    print("Recall:", total_result["recall"])
-
-    print("F1:", total_result["f1"])
-
-    print("F2:", total_result["f2"])
-
-    print("PR-AUC:", test_pr_auc)
-
-    print("ROC-AUC:", test_roc_auc)
-
-    print(
-
-        "All benchmarks achieved:",
-
-        all(benchmark_results.values())
-    )
-
-    print("Reserved QA scored: NO")
-
-    print("Threshold modified: NO")
-
-    print("Models trained: 0")
-
-    print("Models registered: 0")
-
-    print("Tables modified: 0")
-
-    print(
-
-        "Total runtime (minutes):",
-
-        round((time.time() - start_time) / 60, 2)
-    )
-
-    print("=" * 80)
-
-finally:
-
-    if scored_test is not None:
-
-        scored_test.unpersist()
-
-    test_labels.unpersist()
-
-    print("Persisted TEST datasets released")
+print("=" * 80)
