@@ -1,136 +1,217 @@
-# CELL 63 - CONTROLLED RANDOM FOREST SPLIT DIAGNOSTIC
+# CELL 64 - ISOLATED FEATURE LEARNING DIAGNOSTIC
 
 import time
 
 from pyspark.sql import functions as F
 from pyspark.ml.classification import RandomForestClassifier
-from pyspark.ml.functions import vector_to_array
+from pyspark.ml.feature import VectorAssembler
+from pyspark.ml.functions import (
+    vector_to_array,
+    array_to_vector
+)
 from pyspark import StorageLevel
 
 start_time = time.time()
 
 diagnostic_label = smoke_rf.getLabelCol()
-diagnostic_weight = "_rf_optuna_weight"
 
-# Use only a small portion of the existing TRAIN sample
-diagnostic_data = train_smoke.sample(
-    False, 0.10, 42
-)
+# Existing fitted assembler
+fitted_assembler = smoke_model.stages[-2]
 
-# Apply existing fitted preprocessing stages only
-for stage in smoke_model.stages[:-1]:
-    diagnostic_data = stage.transform(diagnostic_data)
+feature_name = "contribution_active_months_12m"
 
-diagnostic_data = (
+imputed_name = old_imputed_mapping[feature_name]
+
+feature_index = list(
+    fitted_assembler.getInputCols()
+).index(imputed_name)
+
+print("Selected feature:", feature_name)
+print("Vector index:", feature_index)
+
+# ------------------------------------------
+# Prepare existing diagnostic sample
+# ------------------------------------------
+
+real_data = (
     diagnostic_data
     .select("features", diagnostic_label)
-    .withColumn(diagnostic_weight, F.lit(1.0))
+    .withColumn(
+        "_active_months",
+        vector_to_array("features")[feature_index]
+    )
+    .withColumn(
+        "_has_contribution",
+        F.when(
+            F.col("_active_months") > 0, 1.0
+        ).otherwise(0.0)
+    )
     .persist(StorageLevel.DISK_ONLY)
 )
 
+def run_learning_check(name, data, label):
+
+    print("\n" + "=" * 60)
+    print("EXPERIMENT:", name)
+
+    rf = RandomForestClassifier(
+        featuresCol="features",
+        labelCol=label,
+        numTrees=1,
+        maxDepth=2,
+        maxBins=64,
+        minInstancesPerNode=25,
+        featureSubsetStrategy="all",
+        subsamplingRate=1.0,
+        bootstrap=False,
+        minInfoGain=0.0,
+        seed=42
+    )
+
+    model = rf.fit(data)
+
+    scores = (
+        model.transform(data)
+        .withColumn(
+            "_score",
+            vector_to_array("probability")[1]
+        )
+    )
+
+    summary = scores.agg(
+        F.min("_score").alias("min_score"),
+        F.max("_score").alias("max_score"),
+        F.countDistinct("_score")
+         .alias("distinct_scores")
+    ).first().asDict()
+
+    depth = model.trees[0].depth
+
+    print("Tree depth:", depth)
+    print("Tree nodes:", model.trees[0].numNodes)
+    print("Score summary:", summary)
+
+    print(
+        "Learning check:",
+        "PASSED" if depth > 0 and
+        summary["distinct_scores"] > 1
+        else "FAILED"
+    )
+
+    return {
+        "experiment": name,
+        "tree_depth": depth,
+        **summary
+    }
+
+
+results = []
+
 try:
 
-    print("=== DIAGNOSTIC SAMPLE ===")
+    print("\n=== REAL FEATURE DISTRIBUTION ===")
 
-    print("Training rows:", diagnostic_data.count())
-
-    diagnostic_data.groupBy(
-        diagnostic_label
-    ).count().show()
-
-    configs = [
-        ("A_UNWEIGHTED_SQRT", False, "sqrt"),
-        ("B_UNIT_WEIGHT_SQRT", True, "sqrt"),
-        ("C_UNIT_WEIGHT_ALL", True, "all")
-    ]
-
-    results = []
-
-    for name, use_weight, subset_strategy in configs:
-
-        print("\n" + "=" * 60)
-        print("EXPERIMENT:", name)
-
-        params = {
-            "featuresCol": "features",
-            "labelCol": diagnostic_label,
-            "numTrees": 3,
-            "maxDepth": 2,
-            "maxBins": 64,
-            "minInstancesPerNode": 25,
-            "featureSubsetStrategy": subset_strategy,
-            "subsamplingRate": 0.8,
-            "impurity": "gini",
-            "minInfoGain": 0.0,
-            "bootstrap": True,
-            "seed": 42
-        }
-
-        if use_weight:
-            params["weightCol"] = diagnostic_weight
-
-        diagnostic_rf = RandomForestClassifier(
-            **params
+    (
+        real_data
+        .groupBy("_has_contribution")
+        .agg(
+            F.count("*").alias("population"),
+            F.sum(diagnostic_label).alias("churned"),
+            (
+                F.avg(diagnostic_label) * 100
+            ).alias("churn_rate_pct")
         )
+        .orderBy("_has_contribution")
+        .show(truncate=False)
+    )
 
-        fitted_rf = diagnostic_rf.fit(
-            diagnostic_data
+    # ======================================
+    # A - Synthetic data with perfect signal
+    # ======================================
+
+    synthetic = (
+        spark.range(1000)
+        .withColumn(
+            "_signal",
+            (F.col("id") % 2).cast("double")
         )
-
-        depths = [
-            tree.depth for tree in fitted_rf.trees
-        ]
-
-        node_counts = [
-            tree.numNodes for tree in fitted_rf.trees
-        ]
-
-        scored = (
-            fitted_rf.transform(diagnostic_data)
-            .withColumn(
-                "positive_score",
-                vector_to_array("probability")[1]
-            )
+        .withColumn(
+            "label",
+            F.col("_signal")
         )
+    )
 
-        score_summary = scored.agg(
-            F.min("positive_score").alias("min_score"),
-            F.max("positive_score").alias("max_score"),
-            F.countDistinct("positive_score")
-             .alias("distinct_scores")
-        ).first().asDict()
+    synthetic_vector = VectorAssembler(
+        inputCols=["_signal"],
+        outputCol="features"
+    ).transform(synthetic)
 
-        result = {
-            "experiment": name,
-            "tree_depths": depths,
-            "tree_nodes": node_counts,
-            "trees_with_splits": sum(
-                depth > 0 for depth in depths
-            ),
-            **score_summary
-        }
+    results.append(
+        run_learning_check(
+            "A_SYNTHETIC_DATA",
+            synthetic_vector,
+            "label"
+        )
+    )
 
-        results.append(result)
+    # ======================================
+    # B - Single real behavioural feature
+    # ======================================
 
-        print(result)
+    single_feature = VectorAssembler(
+        inputCols=["_has_contribution"],
+        outputCol="features"
+    ).transform(
+        real_data.select(
+            "_has_contribution",
+            diagnostic_label
+        )
+    )
 
-    print("\n=== DIAGNOSTIC COMPARISON ===")
+    results.append(
+        run_learning_check(
+            "B_SINGLE_REAL_FEATURE",
+            single_feature,
+            diagnostic_label
+        )
+    )
+
+    # ======================================
+    # C - Rebuild existing full vector
+    # without carrying assembler metadata
+    # ======================================
+
+    rebuilt_data = real_data.select(
+        diagnostic_label,
+        array_to_vector(
+            vector_to_array("features")
+        ).alias("features")
+    )
+
+    results.append(
+        run_learning_check(
+            "C_REBUILT_FULL_VECTOR",
+            rebuilt_data,
+            diagnostic_label
+        )
+    )
+
+    print("\n=== FINAL DIAGNOSTIC COMPARISON ===")
 
     for result in results:
         print(result)
 
 finally:
-    diagnostic_data.unpersist()
+    real_data.unpersist()
 
 print("\n" + "=" * 60)
-print("CONTROLLED RF DIAGNOSTIC COMPLETED")
+print("ISOLATED LEARNING DIAGNOSTIC COMPLETED")
 print("Diagnostic models trained:", len(results))
 print("Full-volume models trained: 0")
 print("Independent TEST accessed: No")
 print("Models registered: 0")
 print("Tables modified: 0")
 print("Ground truth modified: No")
-
 print(
     "Runtime (minutes):",
     round((time.time() - start_time) / 60, 2)
