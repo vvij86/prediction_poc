@@ -1,13 +1,14 @@
 # ============================================================
-# CELL 41 - RANDOM FOREST RECALL-FOCUSED ANALYSIS
-# Reuse saved full candidate threshold results
-# No training or scoring
+# CELL 42 - XGBOOST ADVANCED TUNING PRECHECK
+# Inspect previous Optuna candidates
+# No training / scoring / registration
 # ============================================================
 
 import time
-import json
 import mlflow
-import pandas as pd
+import xgboost
+import optuna
+import yaml
 
 from mlflow.tracking import MlflowClient
 
@@ -15,283 +16,177 @@ start_time = time.time()
 
 client = MlflowClient()
 
-EXPERIMENT_ID = "1074067138973232"
+XGB_CANDIDATES = {
 
-RUN_NAME = "mrt_rf_optuna_3m_full_candidate_round01"
+    "sample25_candidate": {
+        "run_id": "35579d5891664fada332bedac06f828f",
+        "artifact": "xgb_optuna_sample25_candidate"
+    },
 
-runs = client.search_runs(
-    experiment_ids=[EXPERIMENT_ID],
-
-    filter_string=(
-        f"tags.mlflow.runName = '{RUN_NAME}'"
-        " AND tags.candidate_complete = 'true'"
-        " AND attributes.status = 'FINISHED'"
-    ),
-
-    order_by=["attributes.start_time DESC"],
-
-    max_results=10
-)
-
-assert runs, "Completed RF full candidate not found"
-
-run = runs[0]
-
-run_id = run.info.run_id
-
-assert int(
-    run.data.params["feature_source_version"]
-) == 31
-
-assert int(
-    run.data.metrics["validation_row_count"]
-) == 1750292
-
-assert int(
-    run.data.metrics["validation_positive_count"]
-) == 67610
+    "full_candidate": {
+        "run_id": "bbd61caa77594b79b520968abadf0b62",
+        "artifact": "xgb_optuna_full_candidate"
+    }
+}
 
 print("=" * 70)
-print("RANDOM FOREST RECALL-FOCUSED ANALYSIS")
+print("XGBOOST ADVANCED TUNING PRECHECK")
 print("=" * 70)
 
-print("Run ID:", run_id)
+print("\n=== RUNTIME VERSIONS ===")
 
-artifact_path = client.download_artifacts(
-    run_id,
-    "threshold_results.json"
-)
-
-with open(artifact_path, "r") as file:
-    artifact = json.load(file)
-
-df = pd.DataFrame(
-    artifact["threshold_results"]
-)
-
-assert (
-    df["tp"] + df["fn"] == 67610
-).all()
-
-assert (
-    df["tp"] + df["tn"] + df["fp"] + df["fn"]
-    == 1750292
-).all()
-
-df = df[df["predicted_churn"] > 0].copy()
-
-print("Threshold configurations:", len(df))
-
-print("PR-AUC:", run.data.metrics["pr_auc"])
-
-print("ROC-AUC:", run.data.metrics["roc_auc"])
+print("Spark:", spark.version)
+print("MLflow:", mlflow.__version__)
+print("XGBoost:", xgboost.__version__)
+print("Optuna:", optuna.__version__)
 
 
 # ============================================================
-# 1. Maximum recall under precision constraints
+# 1. Previous XGBoost candidate inspection
 # ============================================================
 
-precision_results = []
+for candidate_name, config in XGB_CANDIDATES.items():
 
-for minimum_precision in [
-    0.99, 0.95, 0.90, 0.80,
-    0.70, 0.60, 0.50, 0.40,
-    0.30, 0.20, 0.10
-]:
+    print("\n" + "=" * 70)
 
-    eligible = df[
-        df["precision"] >= minimum_precision
-    ]
+    print("CANDIDATE:", candidate_name)
 
-    if eligible.empty:
+    print("=" * 70)
 
-        precision_results.append({
-            "minimum_precision": minimum_precision,
-            "constraint_met": False
-        })
+    run_id = config["run_id"]
 
-        continue
+    run = client.get_run(run_id)
 
-    best = eligible.sort_values(
-        ["recall", "f2", "precision"],
-        ascending=False
-    ).iloc[0]
+    print("Run ID:", run_id)
+    print("Run name:", run.data.tags.get("mlflow.runName"))
+    print("Experiment ID:", run.info.experiment_id)
+    print("Run status:", run.info.status)
 
-    precision_results.append({
+    assert run.info.status == "FINISHED"
 
-        "minimum_precision": minimum_precision,
-        "constraint_met": True,
+    print("\n=== LOGGED PARAMETERS ===")
 
-        "threshold": best["threshold"],
+    for key, value in sorted(run.data.params.items()):
 
-        "precision": best["precision"],
-        "recall": best["recall"],
-        "f1": best["f1"],
-        "f2": best["f2"],
+        print(f"{key}: {value}")
 
-        "tp": int(best["tp"]),
-        "fp": int(best["fp"]),
-        "fn": int(best["fn"]),
-        "tn": int(best["tn"]),
+    print("\n=== LOGGED METRICS ===")
 
-        "predicted_churn": int(
-            best["predicted_churn"]
-        ),
+    for key, value in sorted(run.data.metrics.items()):
 
-        "predicted_churn_pct":
-            best["predicted_churn_pct"]
-    })
+        print(f"{key}: {value}")
 
-rf_precision_scenarios_df = pd.DataFrame(
-    precision_results
-)
+    print("\n=== ROOT ARTIFACTS ===")
 
-print("\n=== MAXIMUM RECALL BY PRECISION FLOOR ===")
+    for artifact in client.list_artifacts(run_id):
 
-display(rf_precision_scenarios_df)
-
-
-# ============================================================
-# 2. Maximum precision at required recall levels
-# ============================================================
-
-recall_results = []
-
-for target_recall in [
-    0.50, 0.60, 0.70, 0.80, 0.90, 0.95
-]:
-
-    eligible = df[
-        df["recall"] >= target_recall
-    ]
-
-    if eligible.empty:
-
-        recall_results.append({
-            "target_recall": target_recall,
-            "target_met": False
-        })
-
-        continue
-
-    best = eligible.sort_values(
-        ["precision", "f2", "recall"],
-        ascending=False
-    ).iloc[0]
-
-    recall_results.append({
-
-        "target_recall": target_recall,
-        "target_met": True,
-
-        "threshold": best["threshold"],
-
-        "recall": best["recall"],
-        "precision": best["precision"],
-        "f1": best["f1"],
-        "f2": best["f2"],
-
-        "tp": int(best["tp"]),
-        "fp": int(best["fp"]),
-        "fn": int(best["fn"]),
-
-        "predicted_churn": int(
-            best["predicted_churn"]
-        ),
-
-        "predicted_churn_pct":
-            best["predicted_churn_pct"],
-
-        "precision_60_pct_met": bool(
-            best["precision"] >= 0.60
+        print(
+            artifact.path,
+            "| Directory:", artifact.is_dir
         )
-    })
 
-rf_recall_scenarios_df = pd.DataFrame(
-    recall_results
-)
+    print("\n=== SAVED MODEL METADATA ===")
 
-print("\n=== MAXIMUM PRECISION BY RECALL TARGET ===")
+    model_uri = (
+        f"runs:/{run_id}/{config['artifact']}"
+    )
 
-display(rf_recall_scenarios_df)
+    print("Model URI:", model_uri)
 
+    metadata_path = client.download_artifacts(
+        run_id,
+        f"{config['artifact']}/MLmodel"
+    )
 
-# ============================================================
-# 3. Recall under retention campaign capacity
-# ============================================================
+    with open(metadata_path, "r") as file:
 
-capacity_results = []
+        metadata = yaml.safe_load(file)
 
-for capacity_pct in [1, 2, 3, 5, 10, 15, 20]:
+    print("Model flavors:", list(
+        metadata.get("flavors", {}).keys()
+    ))
 
-    eligible = df[
-        df["predicted_churn_pct"] <= capacity_pct
-    ]
+    print("Model signature:")
 
-    if eligible.empty:
-        continue
+    print(metadata.get("signature"))
 
-    best = eligible.sort_values(
-        ["recall", "precision", "f2"],
-        ascending=False
-    ).iloc[0]
-
-    capacity_results.append({
-
-        "campaign_capacity_pct": capacity_pct,
-
-        "threshold": best["threshold"],
-
-        "precision": best["precision"],
-        "recall": best["recall"],
-        "f2": best["f2"],
-
-        "tp": int(best["tp"]),
-        "fp": int(best["fp"]),
-        "fn": int(best["fn"]),
-
-        "predicted_churn": int(
-            best["predicted_churn"]
-        ),
-
-        "actual_campaign_pct":
-            best["predicted_churn_pct"]
-    })
-
-rf_capacity_scenarios_df = pd.DataFrame(
-    capacity_results
-)
-
-print("\n=== RETENTION CAMPAIGN CAPACITY ANALYSIS ===")
-
-display(rf_capacity_scenarios_df)
+    print("\nSaved model metadata verification: PASSED")
 
 
 # ============================================================
-# 4. Benchmark verification
+# 2. Current dataset version verification
 # ============================================================
 
-benchmarks = df[
-    (df["recall"] >= 0.70)
-    & (df["precision"] >= 0.60)
-    & (df["f2"] >= 0.67)
-]
+print("\n=== DATASET VERSION VERIFICATION ===")
+
+schema = "mer_wealth_dev.mer_wealth_mra_mlops"
+
+expected_versions = {
+
+    f"{schema}.member_retention_features_v2": 31,
+
+    f"{schema}.member_retention_ground_truth_1m_2m_3m": 3,
+
+    f"{schema}.member_retention_temporal_split_assignment_1m_2m_3m": 0
+}
+
+for table_name, expected in expected_versions.items():
+
+    current = int(
+
+        spark.sql(
+            f"DESCRIBE HISTORY {table_name} LIMIT 1"
+        )
+
+        .select("version")
+
+        .first()["version"]
+    )
+
+    print(
+        table_name,
+        "| Expected:", expected,
+        "| Current:", current
+    )
+
+    assert current == expected, (
+        f"Unexpected dataset version: {table_name}"
+    )
+
+print("Current dataset verification: PASSED")
+
+
+# ============================================================
+# 3. Proposed round-2 objectives
+# ============================================================
+
+print("\n=== ADVANCED TUNING OBJECTIVES ===")
+
+print("Prediction horizon: 3 months")
+
+print("Primary objective: F2")
+
+print("Target recall: 0.70")
+
+print("Minimum desired precision: 0.60")
+
+print("Target F2: 0.67")
+
+print("Target PR-AUC: 0.60")
+
+print("Secondary objective: Minimize false negatives")
+
+print("TEST and QA data: Excluded")
+
+print("Model registration: Disabled")
+
+print("Proposed tuning duration: 60-120 minutes")
 
 print("\n" + "=" * 70)
 
-print("RANDOM FOREST RECALL ANALYSIS COMPLETED")
+print("XGBOOST ADVANCED TUNING PRECHECK COMPLETED")
 
 print("=" * 70)
-
-print(
-    "All benchmarks achieved:",
-    not benchmarks.empty
-)
-
-print(
-    "Eligible benchmark configurations:",
-    len(benchmarks)
-)
 
 print("Models trained: 0")
 print("Models registered: 0")
