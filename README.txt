@@ -1,547 +1,454 @@
-# CELL 69 - HIGH PRECISION CHURN COHORT INVESTIGATION
-# Restart independent
+# CELL 70 - HISTORICAL COHORT AND MODEL SENSITIVITY
 # Read-only diagnostic
-# VALIDATION population only
+# TRAIN and VALIDATION only
 
 import time
-import mlflow
-import mlflow.spark
 
 from pyspark.sql import functions as F
-from pyspark.ml.functions import vector_to_array
+from pyspark.ml.evaluation import (
+    BinaryClassificationEvaluator
+)
 from pyspark import StorageLevel
 
 start_time = time.time()
 
+TARGET_COHORT = "ST000_EMPLOYER_RESTRICTED_HOLDING"
+
+OTHER_HOLDING = "OTHER_HOLDING"
+
+OTHER_ACCOUNTS = "OTHER_ACCOUNTS"
+
+historical_data = None
+sensitivity_scores = None
+
 # ==========================================
-# 1. CONFIGURATION
+# 1. DEFINE COHORT CLASSIFICATION
 # ==========================================
 
-BASE = "mer_wealth_dev.mer_wealth_mra_mlops"
+def classify_cohort(df):
 
-FEATURE_TABLE = (
-    f"{BASE}.member_retention_features_v2"
-)
+    target_condition = (
+        (F.col("database_code") == "ST000") &
+        (F.col("member_source") == "Employer") &
+        (
+            F.col("benefit_class") ==
+            "Mercer SmartSuper - Restricted Holding"
+        )
+    )
 
-GROUND_TRUTH_TABLE = (
-    f"{BASE}.member_retention_ground_truth_1m_2m_3m"
-)
+    holding_condition = (
+        F.coalesce(
+            F.lower(F.col("benefit_class")),
+            F.lit("")
+        ).contains("holding")
+    )
 
-SPLIT_TABLE = (
-    f"{BASE}."
-    "member_retention_temporal_split_assignment_1m_2m_3m"
-)
+    return df.withColumn(
+        "_diagnostic_cohort",
 
-FEATURE_VERSION = 31
-GROUND_TRUTH_VERSION = 3
-SPLIT_VERSION = 0
+        F.when(
+            target_condition,
+            TARGET_COHORT
+        )
+        .when(
+            holding_condition,
+            OTHER_HOLDING
+        )
+        .otherwise(OTHER_ACCOUNTS)
+    )
 
-RUN_ID = "b9fdb8070a684c5ca0a6104297cb3fa6"
-
-MODEL_URI = (
-    f"runs:/{RUN_ID}/rf_optuna_full_pipeline"
-)
-
-KEYS = ["account_id", "as_of_date"]
-
-EXPECTED_VALIDATION_ROWS = 1750292
-EXPECTED_VALIDATION_POSITIVES = 67610
-
-scored = None
-validation_data = None
 
 try:
 
     # ======================================
-    # 2. LOAD PREVIOUSLY SAVED RF MODEL
+    # 2. HISTORICAL POPULATION
     # ======================================
 
-    print("=== LOADING SAVED MODEL ===")
+    print("=== HISTORICAL COHORT ANALYSIS ===")
 
-    saved_run = mlflow.get_run(RUN_ID)
-
-    THRESHOLD = float(
-        saved_run.data.params["selected_threshold"]
-    )
-
-    print("Model URI:", MODEL_URI)
-    print("Selected threshold:", THRESHOLD)
-
-    assert abs(THRESHOLD - 0.036) < 1e-9
-
-    cohort_pipeline = mlflow.spark.load_model(
-        MODEL_URI
-    )
-
-    assert len(cohort_pipeline.stages) == 6
-
-    cohort_rf = cohort_pipeline.stages[-1]
-
-    LABEL = cohort_rf.getLabelCol()
-
-    numerical_features = list(
-        cohort_pipeline.stages[1].getInputCols()
-    )
-
-    categorical_features = list(
-        cohort_pipeline.stages[2].getInputCols()
-    )
-
-    model_features = (
-        numerical_features + categorical_features
-    )
-
-    assert len(model_features) == 82
-
-    print("Pipeline loading: PASSED")
-    print("Raw model features:", len(model_features))
-
-    # ======================================
-    # 3. LOAD PINNED SOURCE TABLES
-    # ======================================
-
-    features = (
-        spark.read
-        .option("versionAsOf", FEATURE_VERSION)
-        .table(FEATURE_TABLE)
-    )
-
-    ground_truth = (
-        spark.read
-        .option("versionAsOf", GROUND_TRUTH_VERSION)
-        .table(GROUND_TRUTH_TABLE)
-    )
-
-    assignments = (
-        spark.read
-        .option("versionAsOf", SPLIT_VERSION)
-        .table(SPLIT_TABLE)
-    )
-
-    if "horizon_months" in assignments.columns:
-
-        assignments = assignments.filter(
-            F.col("horizon_months") == 3
-        )
-
-    if "horizon_months" in ground_truth.columns:
-
-        ground_truth = ground_truth.filter(
-            F.col("horizon_months") == 3
-        )
-
-    validation_keys = (
+    historical_keys = (
         assignments
         .filter(
-            F.col("split_type") == "VALIDATION"
+            F.col("split_type").isin(
+                "TRAIN", "VALIDATION"
+            )
         )
-        .select(*KEYS)
+        .select(
+            *KEYS,
+            "split_type"
+        )
     )
 
-    feature_input = (
+    historical_features = (
         features
-        .select(*KEYS, *model_features)
-        .withColumn("_feature_matched", F.lit(1))
+        .select(
+            *KEYS,
+            "database_code",
+            "member_source",
+            "benefit_class"
+        )
+        .withColumn("_matched", F.lit(1))
     )
 
-    truth_input = ground_truth.select(
+    historical_truth = ground_truth.select(
         *KEYS,
+
         F.col("target_churn_3m")
          .cast("double")
          .alias(LABEL)
     )
 
-    # ======================================
-    # 4. BUILD VALIDATION DATASET
-    # ======================================
+    historical_data = (
+        historical_keys
+        .join(historical_features, KEYS, "left")
+        .join(historical_truth, KEYS, "left")
+    )
 
-    validation_data = (
-        validation_keys
-        .join(feature_input, KEYS, "left")
-        .join(truth_input, KEYS, "left")
+    historical_data = (
+        classify_cohort(historical_data)
         .persist(StorageLevel.DISK_ONLY)
     )
 
-    verification = validation_data.agg(
+    # ======================================
+    # 3. POPULATION VERIFICATION
+    # ======================================
 
-        F.count("*").alias("rows"),
+    population = (
+        historical_data
+        .groupBy("split_type")
+        .agg(
 
-        F.countDistinct(
-            F.struct(*KEYS)
-        ).alias("unique_keys"),
+            F.count("*").alias("population"),
 
-        F.sum(LABEL).alias("positives"),
+            F.sum(LABEL).alias("actual_churn"),
 
-        F.sum(
-            F.when(
-                F.col("_feature_matched").isNull(),
-                1
-            ).otherwise(0)
-        ).alias("unmatched"),
+            F.sum(
+                F.when(
+                    F.col("_matched").isNull(), 1
+                ).otherwise(0)
+            ).alias("unmatched"),
 
-        F.sum(
-            F.when(
-                F.col(LABEL).isNull() |
-                (~F.col(LABEL).isin(0.0, 1.0)),
-                1
-            ).otherwise(0)
-        ).alias("invalid_labels")
+            F.sum(
+                F.when(
+                    F.col(LABEL).isNull() |
+                    (~F.col(LABEL).isin(0.0, 1.0)),
+                    1
+                ).otherwise(0)
+            ).alias("invalid_labels")
+        )
+        .collect()
+    )
 
-    ).first().asDict()
+    expected_population = {
+        "TRAIN": 8298008,
+        "VALIDATION": 1750292
+    }
 
     print("\n=== POPULATION VERIFICATION ===")
-    print(verification)
 
-    assert verification["rows"] == \
-        EXPECTED_VALIDATION_ROWS
+    for r in population:
 
-    assert verification["unique_keys"] == \
-        EXPECTED_VALIDATION_ROWS
+        print(r.asDict())
 
-    assert verification["positives"] == \
-        EXPECTED_VALIDATION_POSITIVES
+        assert r["population"] == \
+            expected_population[r["split_type"]]
 
-    assert verification["unmatched"] == 0
-    assert verification["invalid_labels"] == 0
+        assert r["unmatched"] == 0
+
+        assert r["invalid_labels"] == 0
 
     print("Population verification: PASSED")
 
     # ======================================
-    # 5. SCORE USING SAVED PIPELINE
+    # 4. MONTHLY HISTORICAL COHORT SUMMARY
     # ======================================
 
-    print("\n=== VALIDATION SCORING STARTED ===")
-
-    scored = (
-        cohort_pipeline
-        .transform(validation_data)
-        .withColumn(
-            "positive_score",
-            vector_to_array("probability")[1]
-        )
-        .withColumn(
-            "predicted_churn",
-            F.when(
-                F.col("positive_score") >= THRESHOLD,
-                1
-            ).otherwise(0)
-        )
-        .select(
+    historical_monthly = (
+        historical_data
+        .groupBy(
+            "split_type",
             "as_of_date",
-            "database_code",
-            "member_source",
-            "benefit_class",
-            LABEL,
-            "positive_score",
-            "predicted_churn"
+            "_diagnostic_cohort"
+        )
+        .agg(
+            F.count("*").alias("population"),
+
+            F.sum(LABEL).alias("actual_churn")
         )
         .withColumn(
-            "tp",
-            F.when(
-                (F.col(LABEL) == 1) &
-                (F.col("predicted_churn") == 1),
-                1
-            ).otherwise(0)
+            "churn_rate_pct",
+
+            F.round(
+                100.0 * F.col("actual_churn")
+                / F.col("population"),
+                4
+            )
+        )
+    )
+
+    print("\n=== DOMINANT COHORT MONTHLY HISTORY ===")
+
+    display(
+        historical_monthly
+        .filter(
+            F.col("_diagnostic_cohort") ==
+            TARGET_COHORT
+        )
+        .orderBy("as_of_date")
+    )
+
+    print("\n=== ALL COHORTS MONTHLY COMPARISON ===")
+
+    display(
+        historical_monthly.orderBy(
+            "as_of_date",
+            "_diagnostic_cohort"
+        )
+    )
+
+    print("\n=== TRAIN AND VALIDATION COHORT SUMMARY ===")
+
+    historical_summary = (
+        historical_data
+        .groupBy(
+            "split_type",
+            "_diagnostic_cohort"
+        )
+        .agg(
+            F.count("*").alias("population"),
+
+            F.sum(LABEL).alias("actual_churn")
         )
         .withColumn(
-            "fp",
-            F.when(
-                (F.col(LABEL) == 0) &
-                (F.col("predicted_churn") == 1),
-                1
-            ).otherwise(0)
+            "churn_rate_pct",
+
+            F.round(
+                100.0 * F.col("actual_churn")
+                / F.col("population"),
+                4
+            )
         )
-        .withColumn(
-            "fn",
-            F.when(
-                (F.col(LABEL) == 1) &
-                (F.col("predicted_churn") == 0),
-                1
-            ).otherwise(0)
+    )
+
+    display(
+        historical_summary.orderBy(
+            "split_type",
+            "_diagnostic_cohort"
         )
-        .withColumn(
-            "tn",
-            F.when(
-                (F.col(LABEL) == 0) &
-                (F.col("predicted_churn") == 0),
-                1
-            ).otherwise(0)
-        )
+    )
+
+    historical_data.unpersist()
+
+    # ======================================
+    # 5. REUSE CELL 69 MODEL SCORES
+    # ======================================
+
+    print("\n=== PREPARING MODEL SENSITIVITY ANALYSIS ===")
+
+    sensitivity_scores = (
+        classify_cohort(scored)
         .persist(StorageLevel.DISK_ONLY)
     )
 
-    overall = scored.agg(
+    score_count = sensitivity_scores.count()
 
-        F.count("*").alias("population"),
+    assert score_count == 1750292
 
-        F.sum(LABEL).alias("actual_churn"),
-
-        F.sum("predicted_churn")
-         .alias("predicted_churn"),
-
-        F.sum("tp").alias("tp"),
-        F.sum("fp").alias("fp"),
-        F.sum("fn").alias("fn"),
-        F.sum("tn").alias("tn"),
-
-        F.sum(
-            F.when(
-                F.col("positive_score").isNull() |
-                F.isnan("positive_score") |
-                (F.col("positive_score") < 0) |
-                (F.col("positive_score") > 1),
-                1
-            ).otherwise(0)
-        ).alias("invalid_scores")
-
-    ).first().asDict()
-
-    assert overall["invalid_scores"] == 0
-
-    assert overall["population"] == \
-        EXPECTED_VALIDATION_ROWS
-
-    assert overall["actual_churn"] == \
-        EXPECTED_VALIDATION_POSITIVES
-
-    TOTAL_TP = overall["tp"]
-
-    assert TOTAL_TP > 0
-
-    print("\n=== OVERALL VALIDATION PERFORMANCE ===")
-    print(overall)
-
-    overall_precision = overall["tp"] / (
-        overall["tp"] + overall["fp"]
-    )
-
-    overall_recall = overall["tp"] / (
-        overall["tp"] + overall["fn"]
-    )
-
-    print("Precision:", overall_precision)
-    print("Recall:", overall_recall)
-
-    expected_confusion = {
-        "tp": 34464,
-        "fp": 12678,
-        "fn": 33146,
-        "tn": 1670004
-    }
-
-    if all(
-        overall[k] == v
-        for k, v in expected_confusion.items()
-    ):
-
-        print("Previous RF result reproduction: PASSED")
-
-    else:
-
-        print(
-            "WARNING: Previous RF confusion matrix "
-            "not reproduced exactly. Review differences."
-        )
-
-    validation_data.unpersist()
+    print("Validation scored records:", score_count)
 
     # ======================================
-    # 6. REUSABLE COHORT SUMMARY
+    # 6. EVALUATION FUNCTION
     # ======================================
 
-    def cohort_summary(group_columns):
+    def evaluate_population(name, df):
 
-        result = (
-            scored.groupBy(*group_columns)
-            .agg(
-                F.count("*")
-                 .alias("population"),
+        summary = df.agg(
 
-                F.sum(LABEL)
-                 .alias("actual_churn"),
+            F.count("*").alias("population"),
 
-                F.sum("predicted_churn")
-                 .alias("predicted_churn"),
+            F.sum(LABEL).alias("actual_churn"),
 
-                F.sum("tp").alias("tp"),
-                F.sum("fp").alias("fp"),
-                F.sum("fn").alias("fn"),
-                F.sum("tn").alias("tn")
-            )
+            F.sum("predicted_churn")
+             .alias("predicted_churn"),
+
+            F.sum("tp").alias("tp"),
+
+            F.sum("fp").alias("fp"),
+
+            F.sum("fn").alias("fn"),
+
+            F.sum("tn").alias("tn")
+
+        ).first().asDict()
+
+        tp = summary["tp"]
+        fp = summary["fp"]
+        fn = summary["fn"]
+
+        precision = (
+            tp / (tp + fp)
+            if tp + fp > 0 else None
         )
 
-        result = (
-            result
-            .withColumn(
-                "churn_rate_pct",
-                F.round(
-                    100.0 * F.col("actual_churn")
-                    / F.col("population"), 4
-                )
-            )
-            .withColumn(
-                "precision_pct",
-                F.when(
-                    F.col("predicted_churn") > 0,
-                    F.round(
-                        100.0 * F.col("tp")
-                        / F.col("predicted_churn"),
-                        4
-                    )
-                )
-            )
-            .withColumn(
-                "recall_pct",
-                F.when(
-                    F.col("actual_churn") > 0,
-                    F.round(
-                        100.0 * F.col("tp")
-                        / F.col("actual_churn"),
-                        4
-                    )
-                )
-            )
-            .withColumn(
-                "tp_share_pct",
-                F.round(
-                    100.0 * F.col("tp") / TOTAL_TP,
-                    4
-                )
-            )
+        recall = (
+            tp / (tp + fn)
+            if tp + fn > 0 else None
         )
+
+        f2 = (
+            5 * tp / (5 * tp + 4 * fn + fp)
+            if 5 * tp + 4 * fn + fp > 0
+            else None
+        )
+
+        roc_auc = None
+        pr_auc = None
+
+        if (
+            summary["actual_churn"] > 0
+            and summary["actual_churn"]
+                < summary["population"]
+        ):
+
+            roc_auc = (
+                BinaryClassificationEvaluator(
+                    labelCol=LABEL,
+
+                    rawPredictionCol="positive_score",
+
+                    metricName="areaUnderROC"
+                ).evaluate(df)
+            )
+
+            pr_auc = (
+                BinaryClassificationEvaluator(
+                    labelCol=LABEL,
+
+                    rawPredictionCol="positive_score",
+
+                    metricName="areaUnderPR"
+                ).evaluate(df)
+            )
+
+        result = {
+            "evaluation": name,
+
+            **summary,
+
+            "churn_base_rate": (
+                summary["actual_churn"]
+                / summary["population"]
+            ),
+
+            "precision": precision,
+            "recall": recall,
+            "f2": f2,
+            "roc_auc": roc_auc,
+            "pr_auc": pr_auc
+        }
+
+        print("\n" + "=" * 60)
+        print("EVALUATION:", name)
+
+        for key, value in result.items():
+
+            print(f"{key}: {value}")
 
         return result
 
     # ======================================
-    # 7. MONTH-WISE PERFORMANCE
+    # 7. EVALUATE DIFFERENT POPULATIONS
     # ======================================
 
-    print("\n=== MONTH-WISE PERFORMANCE ===")
+    sensitivity_results = []
 
-    monthly_result = cohort_summary(
-        ["as_of_date"]
-    )
+    sensitivity_results.append(
 
-    display(
-        monthly_result.orderBy("as_of_date")
-    )
+        evaluate_population(
+            "A_FULL_VALIDATION",
 
-    # ======================================
-    # 8. DATABASE-WISE PERFORMANCE
-    # ======================================
-
-    print("\n=== DATABASE-WISE PERFORMANCE ===")
-
-    database_result = cohort_summary(
-        ["database_code"]
-    )
-
-    display(
-        database_result.orderBy(F.desc("tp"))
-    )
-
-    # ======================================
-    # 9. MEMBER SOURCE PERFORMANCE
-    # ======================================
-
-    print("\n=== MEMBER SOURCE PERFORMANCE ===")
-
-    member_source_result = cohort_summary(
-        ["member_source"]
-    )
-
-    display(
-        member_source_result
-        .orderBy(F.desc("tp"))
-        .limit(25)
-    )
-
-    # ======================================
-    # 10. BENEFIT CLASS PERFORMANCE
-    # ======================================
-
-    print("\n=== BENEFIT CLASS PERFORMANCE ===")
-
-    benefit_class_result = cohort_summary(
-        ["benefit_class"]
-    )
-
-    display(
-        benefit_class_result
-        .orderBy(F.desc("tp"))
-        .limit(25)
-    )
-
-    # ======================================
-    # 11. COMBINED COHORT INVESTIGATION
-    # ======================================
-
-    print("\n=== TOP 25 CHURN PREDICTION COHORTS ===")
-
-    combined_result = cohort_summary(
-        [
-            "as_of_date",
-            "database_code",
-            "member_source",
-            "benefit_class"
-        ]
-    )
-
-    display(
-        combined_result
-        .orderBy(F.desc("tp"))
-        .limit(25)
-    )
-
-    # ======================================
-    # 12. HIGH PRECISION COHORTS
-    # ======================================
-
-    print("\n=== HIGH PRECISION COHORTS ===")
-
-    high_precision_cohorts = (
-        combined_result
-        .filter(
-            (F.col("precision_pct") >= 95.0) &
-            (F.col("predicted_churn") >= 50)
+            sensitivity_scores
         )
-        .orderBy(F.desc("tp"))
     )
 
-    display(
-        high_precision_cohorts.limit(25)
+    sensitivity_results.append(
+
+        evaluate_population(
+            "B_DOMINANT_COHORT_ONLY",
+
+            sensitivity_scores.filter(
+                F.col("_diagnostic_cohort") ==
+                TARGET_COHORT
+            )
+        )
+    )
+
+    sensitivity_results.append(
+
+        evaluate_population(
+            "C_WITHOUT_DOMINANT_COHORT",
+
+            sensitivity_scores.filter(
+                F.col("_diagnostic_cohort") !=
+                TARGET_COHORT
+            )
+        )
+    )
+
+    sensitivity_results.append(
+
+        evaluate_population(
+            "D_WITHOUT_HOLDING_COHORTS",
+
+            sensitivity_scores.filter(
+                F.col("_diagnostic_cohort") ==
+                OTHER_ACCOUNTS
+            )
+        )
     )
 
     # ======================================
-    # 13. FALSE NEGATIVE ANALYSIS
+    # 8. FINAL COMPARISON
     # ======================================
 
-    print("\n=== TOP 25 MISSED CHURN COHORTS ===")
+    import pandas as pd
 
-    display(
-        combined_result
-        .orderBy(F.desc("fn"))
-        .limit(25)
+    sensitivity_comparison = pd.DataFrame(
+        sensitivity_results
+    )
+
+    print("\n=== FINAL SENSITIVITY COMPARISON ===")
+
+    display(sensitivity_comparison)
+
+    print(
+        sensitivity_comparison.to_string(
+            index=False
+        )
     )
 
     print("\n" + "=" * 70)
-    print("CHURN COHORT INVESTIGATION COMPLETED")
-    print("Models loaded: 1")
+    print("COHORT SENSITIVITY ANALYSIS COMPLETED")
+
     print("Models trained: 0")
     print("Models registered: 0")
     print("Tables modified: 0")
     print("Ground truth modified: No")
+    print("Eligibility rules modified: No")
     print("Independent TEST evaluated: No")
 
 finally:
 
-    if scored is not None:
-        scored.unpersist()
+    if historical_data is not None:
+        historical_data.unpersist()
 
-    if validation_data is not None:
-        validation_data.unpersist()
+    if sensitivity_scores is not None:
+        sensitivity_scores.unpersist()
 
 print(
     "Runtime (minutes):",
-    round((time.time() - start_time) / 60, 2)
+
+    round(
+        (time.time() - start_time) / 60, 2
+    )
 )
