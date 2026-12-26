@@ -1,10 +1,13 @@
-# CELL 70 - HISTORICAL COHORT AND MODEL SENSITIVITY
-# Read-only diagnostic
-# TRAIN and VALIDATION only
+# CELL 71 - SAVED LOGISTIC REGRESSION TEST EVALUATION
+# Existing TEST population - development diagnostic
+# No retraining or threshold tuning
 
 import time
+import mlflow
+import mlflow.spark
 
 from pyspark.sql import functions as F
+from pyspark.ml.functions import vector_to_array
 from pyspark.ml.evaluation import (
     BinaryClassificationEvaluator
 )
@@ -12,264 +15,358 @@ from pyspark import StorageLevel
 
 start_time = time.time()
 
-TARGET_COHORT = "ST000_EMPLOYER_RESTRICTED_HOLDING"
+LR_RUN_ID = "3f140ff8be7e438190182fa5cb7cc167"
 
-OTHER_HOLDING = "OTHER_HOLDING"
+LR_MODEL_URI = (
+    f"runs:/{LR_RUN_ID}/pipeline_model"
+)
 
-OTHER_ACCOUNTS = "OTHER_ACCOUNTS"
+LR_THRESHOLD = 0.25
 
-historical_data = None
-sensitivity_scores = None
+EXPECTED_TEST_ROWS = 1689119
+EXPECTED_TEST_POSITIVES = 23990
 
-# ==========================================
-# 1. DEFINE COHORT CLASSIFICATION
-# ==========================================
+ACTUAL_LABEL = "_comparison_actual_churn"
 
-def classify_cohort(df):
-
-    target_condition = (
-        (F.col("database_code") == "ST000") &
-        (F.col("member_source") == "Employer") &
-        (
-            F.col("benefit_class") ==
-            "Mercer SmartSuper - Restricted Holding"
-        )
-    )
-
-    holding_condition = (
-        F.coalesce(
-            F.lower(F.col("benefit_class")),
-            F.lit("")
-        ).contains("holding")
-    )
-
-    return df.withColumn(
-        "_diagnostic_cohort",
-
-        F.when(
-            target_condition,
-            TARGET_COHORT
-        )
-        .when(
-            holding_condition,
-            OTHER_HOLDING
-        )
-        .otherwise(OTHER_ACCOUNTS)
-    )
-
+lr_test_data = None
+lr_scores = None
 
 try:
 
     # ======================================
-    # 2. HISTORICAL POPULATION
+    # 1. VERIFY SAVED RUN
     # ======================================
 
-    print("=== HISTORICAL COHORT ANALYSIS ===")
+    print("=== LOGISTIC REGRESSION RUN VERIFICATION ===")
 
-    historical_keys = (
+    lr_run = mlflow.get_run(LR_RUN_ID)
+
+    print("Run ID:", LR_RUN_ID)
+    print("Run status:", lr_run.info.status)
+
+    print("\nLogged parameters:")
+
+    for key, value in sorted(
+        lr_run.data.params.items()
+    ):
+
+        if any(
+            term in key.lower()
+            for term in [
+                "threshold",
+                "horizon",
+                "feature",
+                "version",
+                "weight"
+            ]
+        ):
+
+            print(key, ":", value)
+
+    logged_threshold = lr_run.data.params.get(
+        "selected_threshold"
+    )
+
+    if logged_threshold is not None:
+
+        assert abs(
+            float(logged_threshold) - LR_THRESHOLD
+        ) < 1e-9, "Threshold mismatch - review required"
+
+    else:
+
+        print(
+            "NOTE: Using the previously reported "
+            "validation threshold of 0.25. "
+            "Verify against the saved LR evaluation."
+        )
+
+    client = mlflow.tracking.MlflowClient()
+
+    lr_artifacts = [
+        item.path
+        for item in client.list_artifacts(LR_RUN_ID)
+    ]
+
+    print("\nAvailable artifacts:", lr_artifacts)
+
+    assert "pipeline_model" in lr_artifacts, \
+        "Saved LR pipeline artifact requires review"
+
+    # ======================================
+    # 2. LOAD MODEL
+    # ======================================
+
+    print("\n=== LOADING LOGISTIC REGRESSION ===")
+
+    lr_pipeline = mlflow.spark.load_model(
+        LR_MODEL_URI
+    )
+
+    print("Pipeline loading: PASSED")
+    print("Pipeline stages:", len(lr_pipeline.stages))
+
+    # ======================================
+    # 3. BUILD EXISTING TEST POPULATION
+    # ======================================
+
+    test_keys = (
         assignments
         .filter(
-            F.col("split_type").isin(
-                "TRAIN", "VALIDATION"
-            )
+            F.col("split_type") == "TEST"
         )
-        .select(
-            *KEYS,
-            "split_type"
-        )
+        .select(*KEYS)
     )
 
-    historical_features = (
-        features
-        .select(
-            *KEYS,
-            "database_code",
-            "member_source",
-            "benefit_class"
-        )
-        .withColumn("_matched", F.lit(1))
+    test_features = features.withColumn(
+        "_lr_feature_matched",
+        F.lit(1)
     )
 
-    historical_truth = ground_truth.select(
+    test_truth = ground_truth.select(
+
         *KEYS,
 
         F.col("target_churn_3m")
          .cast("double")
-         .alias(LABEL)
+         .alias(ACTUAL_LABEL)
     )
 
-    historical_data = (
-        historical_keys
-        .join(historical_features, KEYS, "left")
-        .join(historical_truth, KEYS, "left")
-    )
-
-    historical_data = (
-        classify_cohort(historical_data)
+    lr_test_data = (
+        test_keys
+        .join(test_features, KEYS, "left")
+        .join(test_truth, KEYS, "left")
         .persist(StorageLevel.DISK_ONLY)
     )
 
     # ======================================
-    # 3. POPULATION VERIFICATION
+    # 4. VERIFY TEST DATASET
     # ======================================
 
-    population = (
-        historical_data
-        .groupBy("split_type")
-        .agg(
+    verification = lr_test_data.agg(
 
-            F.count("*").alias("population"),
+        F.count("*").alias("rows"),
 
-            F.sum(LABEL).alias("actual_churn"),
+        F.countDistinct(
+            F.struct(*KEYS)
+        ).alias("unique_keys"),
 
-            F.sum(
-                F.when(
-                    F.col("_matched").isNull(), 1
-                ).otherwise(0)
-            ).alias("unmatched"),
+        F.sum(ACTUAL_LABEL).alias("positives"),
 
-            F.sum(
-                F.when(
-                    F.col(LABEL).isNull() |
-                    (~F.col(LABEL).isin(0.0, 1.0)),
-                    1
-                ).otherwise(0)
-            ).alias("invalid_labels")
+        F.sum(
+            F.when(
+                F.col("_lr_feature_matched").isNull(),
+                1
+            ).otherwise(0)
+        ).alias("unmatched"),
+
+        F.sum(
+            F.when(
+                F.col(ACTUAL_LABEL).isNull() |
+                (~F.col(ACTUAL_LABEL).isin(0.0, 1.0)),
+                1
+            ).otherwise(0)
+        ).alias("invalid_labels")
+
+    ).first().asDict()
+
+    print("\n=== TEST POPULATION VERIFICATION ===")
+
+    print(verification)
+
+    assert verification["rows"] == EXPECTED_TEST_ROWS
+
+    assert verification["unique_keys"] == \
+        EXPECTED_TEST_ROWS
+
+    assert verification["positives"] == \
+        EXPECTED_TEST_POSITIVES
+
+    assert verification["unmatched"] == 0
+
+    assert verification["invalid_labels"] == 0
+
+    print("TEST population verification: PASSED")
+
+    # ======================================
+    # 5. LOGISTIC REGRESSION SCORING
+    # ======================================
+
+    print("\n=== TEST SCORING STARTED ===")
+
+    lr_scores = (
+        lr_pipeline
+        .transform(lr_test_data)
+        .withColumn(
+            "positive_score",
+            vector_to_array("probability")[1]
         )
-        .collect()
+        .withColumn(
+            "predicted_churn",
+
+            F.when(
+                F.col("positive_score") >=
+                LR_THRESHOLD,
+                1
+            ).otherwise(0)
+        )
+        .select(
+            "as_of_date",
+            "database_code",
+            "member_source",
+            "benefit_class",
+            ACTUAL_LABEL,
+            "positive_score",
+            "predicted_churn"
+        )
+        .withColumn(
+            "tp",
+            F.when(
+                (F.col(ACTUAL_LABEL) == 1) &
+                (F.col("predicted_churn") == 1),
+                1
+            ).otherwise(0)
+        )
+        .withColumn(
+            "fp",
+            F.when(
+                (F.col(ACTUAL_LABEL) == 0) &
+                (F.col("predicted_churn") == 1),
+                1
+            ).otherwise(0)
+        )
+        .withColumn(
+            "fn",
+            F.when(
+                (F.col(ACTUAL_LABEL) == 1) &
+                (F.col("predicted_churn") == 0),
+                1
+            ).otherwise(0)
+        )
+        .withColumn(
+            "tn",
+            F.when(
+                (F.col(ACTUAL_LABEL) == 0) &
+                (F.col("predicted_churn") == 0),
+                1
+            ).otherwise(0)
+        )
+        .persist(StorageLevel.DISK_ONLY)
     )
 
-    expected_population = {
-        "TRAIN": 8298008,
-        "VALIDATION": 1750292
+    # ======================================
+    # 6. CONFUSION MATRIX
+    # ======================================
+
+    lr_summary = lr_scores.agg(
+
+        F.count("*").alias("population"),
+
+        F.sum(ACTUAL_LABEL).alias("actual_churn"),
+
+        F.sum("predicted_churn")
+         .alias("predicted_churn"),
+
+        F.sum("tp").alias("tp"),
+
+        F.sum("fp").alias("fp"),
+
+        F.sum("fn").alias("fn"),
+
+        F.sum("tn").alias("tn"),
+
+        F.sum(
+            F.when(
+                F.col("positive_score").isNull() |
+                F.isnan("positive_score") |
+                (F.col("positive_score") < 0) |
+                (F.col("positive_score") > 1),
+                1
+            ).otherwise(0)
+        ).alias("invalid_scores")
+
+    ).first().asDict()
+
+    assert lr_summary["population"] == \
+        EXPECTED_TEST_ROWS
+
+    assert lr_summary["actual_churn"] == \
+        EXPECTED_TEST_POSITIVES
+
+    assert lr_summary["invalid_scores"] == 0
+
+    lr_test_data.unpersist()
+
+    tp = lr_summary["tp"]
+    fp = lr_summary["fp"]
+    fn = lr_summary["fn"]
+
+    lr_precision = (
+        tp / (tp + fp)
+        if tp + fp > 0 else 0.0
+    )
+
+    lr_recall = tp / (tp + fn)
+
+    lr_f2 = (
+        5 * tp
+        / (5 * tp + 4 * fn + fp)
+    )
+
+    lr_roc_auc = BinaryClassificationEvaluator(
+        labelCol=ACTUAL_LABEL,
+
+        rawPredictionCol="positive_score",
+
+        metricName="areaUnderROC"
+
+    ).evaluate(lr_scores)
+
+    lr_pr_auc = BinaryClassificationEvaluator(
+        labelCol=ACTUAL_LABEL,
+
+        rawPredictionCol="positive_score",
+
+        metricName="areaUnderPR"
+
+    ).evaluate(lr_scores)
+
+    lr_result = {
+        "model": "TUNED_LOGISTIC_REGRESSION",
+
+        "threshold": LR_THRESHOLD,
+
+        **lr_summary,
+
+        "precision": lr_precision,
+
+        "recall": lr_recall,
+
+        "f2": lr_f2,
+
+        "roc_auc": lr_roc_auc,
+
+        "pr_auc": lr_pr_auc
     }
 
-    print("\n=== POPULATION VERIFICATION ===")
+    print("\n=== LOGISTIC REGRESSION TEST PERFORMANCE ===")
 
-    for r in population:
+    for key, value in lr_result.items():
 
-        print(r.asDict())
-
-        assert r["population"] == \
-            expected_population[r["split_type"]]
-
-        assert r["unmatched"] == 0
-
-        assert r["invalid_labels"] == 0
-
-    print("Population verification: PASSED")
+        print(f"{key}: {value}")
 
     # ======================================
-    # 4. MONTHLY HISTORICAL COHORT SUMMARY
+    # 7. MONTH-WISE PERFORMANCE
     # ======================================
 
-    historical_monthly = (
-        historical_data
-        .groupBy(
-            "split_type",
-            "as_of_date",
-            "_diagnostic_cohort"
-        )
+    print("\n=== MONTH-WISE LR TEST PERFORMANCE ===")
+
+    monthly_lr = (
+        lr_scores.groupBy("as_of_date")
         .agg(
             F.count("*").alias("population"),
 
-            F.sum(LABEL).alias("actual_churn")
-        )
-        .withColumn(
-            "churn_rate_pct",
-
-            F.round(
-                100.0 * F.col("actual_churn")
-                / F.col("population"),
-                4
-            )
-        )
-    )
-
-    print("\n=== DOMINANT COHORT MONTHLY HISTORY ===")
-
-    display(
-        historical_monthly
-        .filter(
-            F.col("_diagnostic_cohort") ==
-            TARGET_COHORT
-        )
-        .orderBy("as_of_date")
-    )
-
-    print("\n=== ALL COHORTS MONTHLY COMPARISON ===")
-
-    display(
-        historical_monthly.orderBy(
-            "as_of_date",
-            "_diagnostic_cohort"
-        )
-    )
-
-    print("\n=== TRAIN AND VALIDATION COHORT SUMMARY ===")
-
-    historical_summary = (
-        historical_data
-        .groupBy(
-            "split_type",
-            "_diagnostic_cohort"
-        )
-        .agg(
-            F.count("*").alias("population"),
-
-            F.sum(LABEL).alias("actual_churn")
-        )
-        .withColumn(
-            "churn_rate_pct",
-
-            F.round(
-                100.0 * F.col("actual_churn")
-                / F.col("population"),
-                4
-            )
-        )
-    )
-
-    display(
-        historical_summary.orderBy(
-            "split_type",
-            "_diagnostic_cohort"
-        )
-    )
-
-    historical_data.unpersist()
-
-    # ======================================
-    # 5. REUSE CELL 69 MODEL SCORES
-    # ======================================
-
-    print("\n=== PREPARING MODEL SENSITIVITY ANALYSIS ===")
-
-    sensitivity_scores = (
-        classify_cohort(scored)
-        .persist(StorageLevel.DISK_ONLY)
-    )
-
-    score_count = sensitivity_scores.count()
-
-    assert score_count == 1750292
-
-    print("Validation scored records:", score_count)
-
-    # ======================================
-    # 6. EVALUATION FUNCTION
-    # ======================================
-
-    def evaluate_population(name, df):
-
-        summary = df.agg(
-
-            F.count("*").alias("population"),
-
-            F.sum(LABEL).alias("actual_churn"),
-
-            F.sum("predicted_churn")
-             .alias("predicted_churn"),
+            F.sum(ACTUAL_LABEL).alias("actual_churn"),
 
             F.sum("tp").alias("tp"),
 
@@ -278,177 +375,115 @@ try:
             F.sum("fn").alias("fn"),
 
             F.sum("tn").alias("tn")
-
-        ).first().asDict()
-
-        tp = summary["tp"]
-        fp = summary["fp"]
-        fn = summary["fn"]
-
-        precision = (
-            tp / (tp + fp)
-            if tp + fp > 0 else None
         )
+        .withColumn(
+            "recall_pct",
 
-        recall = (
-            tp / (tp + fn)
-            if tp + fn > 0 else None
-        )
-
-        f2 = (
-            5 * tp / (5 * tp + 4 * fn + fp)
-            if 5 * tp + 4 * fn + fp > 0
-            else None
-        )
-
-        roc_auc = None
-        pr_auc = None
-
-        if (
-            summary["actual_churn"] > 0
-            and summary["actual_churn"]
-                < summary["population"]
-        ):
-
-            roc_auc = (
-                BinaryClassificationEvaluator(
-                    labelCol=LABEL,
-
-                    rawPredictionCol="positive_score",
-
-                    metricName="areaUnderROC"
-                ).evaluate(df)
+            F.round(
+                100.0 * F.col("tp")
+                / F.col("actual_churn"),
+                4
             )
-
-            pr_auc = (
-                BinaryClassificationEvaluator(
-                    labelCol=LABEL,
-
-                    rawPredictionCol="positive_score",
-
-                    metricName="areaUnderPR"
-                ).evaluate(df)
-            )
-
-        result = {
-            "evaluation": name,
-
-            **summary,
-
-            "churn_base_rate": (
-                summary["actual_churn"]
-                / summary["population"]
-            ),
-
-            "precision": precision,
-            "recall": recall,
-            "f2": f2,
-            "roc_auc": roc_auc,
-            "pr_auc": pr_auc
-        }
-
-        print("\n" + "=" * 60)
-        print("EVALUATION:", name)
-
-        for key, value in result.items():
-
-            print(f"{key}: {value}")
-
-        return result
-
-    # ======================================
-    # 7. EVALUATE DIFFERENT POPULATIONS
-    # ======================================
-
-    sensitivity_results = []
-
-    sensitivity_results.append(
-
-        evaluate_population(
-            "A_FULL_VALIDATION",
-
-            sensitivity_scores
         )
-    )
+        .withColumn(
+            "precision_pct",
 
-    sensitivity_results.append(
+            F.when(
+                (F.col("tp") + F.col("fp")) > 0,
 
-        evaluate_population(
-            "B_DOMINANT_COHORT_ONLY",
-
-            sensitivity_scores.filter(
-                F.col("_diagnostic_cohort") ==
-                TARGET_COHORT
+                F.round(
+                    100.0 * F.col("tp")
+                    / (F.col("tp") + F.col("fp")),
+                    4
+                )
             )
         )
     )
 
-    sensitivity_results.append(
-
-        evaluate_population(
-            "C_WITHOUT_DOMINANT_COHORT",
-
-            sensitivity_scores.filter(
-                F.col("_diagnostic_cohort") !=
-                TARGET_COHORT
-            )
-        )
-    )
-
-    sensitivity_results.append(
-
-        evaluate_population(
-            "D_WITHOUT_HOLDING_COHORTS",
-
-            sensitivity_scores.filter(
-                F.col("_diagnostic_cohort") ==
-                OTHER_ACCOUNTS
-            )
-        )
+    display(
+        monthly_lr.orderBy("as_of_date")
     )
 
     # ======================================
-    # 8. FINAL COMPARISON
+    # 8. COMPARE SAVED RF VS LR
     # ======================================
 
     import pandas as pd
 
-    sensitivity_comparison = pd.DataFrame(
-        sensitivity_results
+    rf_result = {
+        "model": "OPTUNA_RANDOM_FOREST",
+
+        "threshold": 0.036,
+
+        "population": 1689119,
+
+        "actual_churn": 23990,
+
+        "predicted_churn": 3296,
+
+        "tp": 618,
+
+        "fp": 2678,
+
+        "fn": 23372,
+
+        "tn": 1662451,
+
+        "invalid_scores": 0,
+
+        "precision": 0.1875,
+
+        "recall": 0.025760733639016258,
+
+        "f2": 0.031131619247199163,
+
+        "roc_auc": 0.6183286226049728,
+
+        "pr_auc": 0.03601580324032222
+    }
+
+    lr_rf_comparison = pd.DataFrame(
+        [rf_result, lr_result]
     )
 
-    print("\n=== FINAL SENSITIVITY COMPARISON ===")
+    print("\n=== RF VS LOGISTIC REGRESSION TEST COMPARISON ===")
 
-    display(sensitivity_comparison)
+    display(lr_rf_comparison)
 
     print(
-        sensitivity_comparison.to_string(
-            index=False
-        )
+        lr_rf_comparison.to_string(index=False)
     )
 
-    print("\n" + "=" * 70)
-    print("COHORT SENSITIVITY ANALYSIS COMPLETED")
+    print(
+        "\nAdditional churners detected by LR:",
+        lr_result["tp"] - rf_result["tp"]
+    )
 
-    print("Models trained: 0")
-    print("Models registered: 0")
-    print("Tables modified: 0")
-    print("Ground truth modified: No")
-    print("Eligibility rules modified: No")
-    print("Independent TEST evaluated: No")
+    print(
+        "False negatives reduced by:",
+        rf_result["fn"] - lr_result["fn"]
+    )
 
 finally:
 
-    if historical_data is not None:
-        historical_data.unpersist()
+    if lr_test_data is not None:
+        lr_test_data.unpersist()
 
-    if sensitivity_scores is not None:
-        sensitivity_scores.unpersist()
+    if lr_scores is not None:
+        lr_scores.unpersist()
+
+print("\n" + "=" * 70)
+print("LOGISTIC REGRESSION TEST EVALUATION COMPLETED")
+print("Models trained: 0")
+print("Models registered: 0")
+print("Tables modified: 0")
+print("Threshold retuning performed: No")
+print("Reserved QA dataset accessed: No")
 
 print(
     "Runtime (minutes):",
-
     round(
-        (time.time() - start_time) / 60, 2
+        (time.time() - start_time) / 60,
+        2
     )
 )
