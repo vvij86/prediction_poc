@@ -1,10 +1,15 @@
-Read ml_mscs_mrt_model_scoring.py and identify
-_compute_shap_drivers_distributed and its callers.
+Inspect EXACT_TRAINED_MODEL_FEATURES, FEATURE_DRIVER_REGISTRY
+and the SHAP helper functions in ml_mscs_mrt_model_scoring.py.
 
-Explain the function inputs, behavioural feature filtering,
-SHAP contribution ranking and validation logic.
+Compare them with the new batch scoring implementation in
+02_ml_mscs_mrt_batch_scoring.py and its feature contract handling.
 
-Assess whether the helper can be reused for the
-new 82-feature XGBoost batch scoring pipeline.
+Identify registry coverage, scored DataFrame column compatibility,
+fitted vector mapping requirements and the exact minimal changes
+needed to reuse the existing SHAP helper.
 
-Do not modify files or execute code.
+Preserve backward compatibility. Do not bypass validation.
+Check whether collect() retrieves full rows or only aggregates.
+If runtime artifact evidence is unavailable, explicitly state it.
+
+Read-only analysis. Do not modify files or execute code.
