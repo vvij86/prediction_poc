@@ -1,31 +1,19 @@
-FEATURE_TABLE = (
-    "mer_wealth_dev.mer_wealth_mra_mlops."
-    "member_retention_features_v2"
-)
+Databricks runtime confirmed the saved candidate has 82 raw
+features and 546 fitted vector slots, with zero unmapped slots.
+The existing trained tuple and driver registry contain 72
+features, including 49 behavioural-eligible and 4 ambiguous.
 
+Adapt the existing distributed SHAP helper for the 82-feature
+batch candidate using validated contract and registry parameters.
+Preserve the legacy 72-feature scoring path unchanged.
 
+Reuse approved driver descriptions. Keep new or ambiguous
+features ineligible until approved. Enforce complete ordered
+vector mapping, booster dimension, prediction parity and
+SHAP additivity checks.
 
+Integrate with the existing batch modules. Preserve all output
+blockers and disabled writes. No new dependencies, files,
+retraining or Databricks execution.
 
-
-from pathlib import Path
-
-module_dir = Path(
-    "/Workspace/Shared/vijay.vignesh@marsh.com/"
-    ".bundle/member_retention/dev/files/notebook/"
-)
-
-if str(module_dir) not in sys.path:
-    sys.path.insert(0, str(module_dir))
-
-
-
-
-
-
-
-
-
-  unmapped_slots = sorted(normalized_set - saved_features)
-
-
-
+Make minimal changes and provide the proposed patch.
