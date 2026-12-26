@@ -1,682 +1,1211 @@
-# CELL 76
-# THREE-FOLD XGBOOST CANDIDATE TEST EVALUATION
+# CELL 77
+# SAVE AND VERIFY DEV XGBOOST MODEL CANDIDATE
+# FOR DEV BATCH SCORING AND SUBSEQUENT QA PROMOTION
 
 import time
+import json
+import mlflow
 import pandas as pd
 
 from pyspark.sql import functions as F
 
 from pyspark.ml.functions import vector_to_array
 
-from pyspark.ml.evaluation import (
-    BinaryClassificationEvaluator
-)
-
 from pyspark import StorageLevel
+
+from mlflow.tracking import MlflowClient
+
 
 start_time = time.time()
 
-EXPECTED_ROWS = 1689119
-EXPECTED_POSITIVES = 23990
 
-TEST_LABEL = "_cv_label"
-TEST_SCORE = "_cv_test_score"
+# =================================================
+# 1. DEV MODEL CONFIGURATION
+# =================================================
 
-cv_test_scores = None
+DEV_MODEL_NAME = "XGBOOST_TEMPORAL_CV"
+
+DEV_RUN_NAME = (
+    "XGBOOST_TEMPORAL_CV_3M_DEV_CANDIDATE"
+)
+
+DEV_ARTIFACT_NAME = (
+    "xgb_temporal_cv_3m_dev_pipeline"
+)
+
+DEV_MODEL_STATUS = "DEV_CANDIDATE_FOR_QA"
+
+DEV_THRESHOLD = 0.64
+
+DEV_RUN_ID = None
+
+DEV_MODEL_URI = None
+
+smoke_input = None
+
+
+print("=== DEV MODEL CONFIGURATION ===")
+
+print("Model name:", DEV_MODEL_NAME)
+
+print("Run name:", DEV_RUN_NAME)
+
+print("Artifact name:", DEV_ARTIFACT_NAME)
+
+print("Environment: DEV")
+
+print("Model status:", DEV_MODEL_STATUS)
+
+print("Prediction horizon: 3 months")
+
+print("Selected threshold:", DEV_THRESHOLD)
+
+print("Production approval: Pending")
 
 
 # =================================================
-# 1. SESSION AND MODEL VERIFICATION
+# 2. VERIFY REQUIRED MODEL OBJECTS
 # =================================================
 
-print("=== CV MODEL VERIFICATION ===")
-
-assert globals().get("cv_final_model") is not None, (
-    "Fold 3 model not available. "
-    "Do not rerun all folds. Check notebook session."
-)
-
-assert globals().get("CV_SELECTED_THRESHOLD") is not None
-
-assert "lr_test_data" in globals(), (
-    "Previously verified TEST dataset unavailable"
-)
-
-assert "raw_features" in globals()
-
-assert len(raw_features) == 82
-
-assert abs(
-    float(CV_SELECTED_THRESHOLD) - 0.64
-) < 1e-9, (
-    "Unexpected validation-selected threshold"
-)
-
-FINAL_THRESHOLD = float(
-    CV_SELECTED_THRESHOLD
-)
-
-print("Model: XGBOOST_TEMPORAL_CV")
-print("Model retained: Yes")
-print("Raw feature count:", len(raw_features))
-print("Selected threshold:", FINAL_THRESHOLD)
-
-print(
-    "Pipeline stages:",
-    len(cv_final_model.stages)
-)
-
-for i, stage in enumerate(
-    cv_final_model.stages
-):
-
-    print(i, type(stage).__name__)
-
-
-# =================================================
-# 2. PREPARE SAME TEST POPULATION
-# =================================================
-
-print("\n=== TEST PREPARATION ===")
-
-cv_test_data = lr_test_data.select(
-    "account_id",
-    "as_of_date",
-    *raw_features,
-
-    F.col(
-        "_comparison_actual_churn"
-    ).cast("double").alias(TEST_LABEL)
-)
-
-population_check = cv_test_data.agg(
-
-    F.count("*").alias("rows"),
-
-    F.countDistinct(
-        "account_id",
-        "as_of_date"
-    ).alias("unique_keys"),
-
-    F.sum(
-        TEST_LABEL
-    ).alias("positives"),
-
-    F.sum(
-        F.when(
-            F.col(TEST_LABEL).isin(0, 1),
-            0
-        ).otherwise(1)
-    ).alias("invalid_labels")
-
-).first().asDict()
-
-print(population_check)
-
-assert population_check["rows"] == EXPECTED_ROWS
-
-assert population_check["unique_keys"] == EXPECTED_ROWS
+print("\n=== DEV CANDIDATE VERIFICATION ===")
 
 assert (
-    population_check["positives"]
-    == EXPECTED_POSITIVES
+
+    globals().get("cv_final_model")
+    is not None
+
+), "CV model unavailable in session"
+
+assert len(CV_RESULTS) == 3, (
+    "Not all temporal folds completed"
 )
 
-assert population_check["invalid_labels"] == 0
+assert len(raw_features) == 82, (
+    "Unexpected raw feature count"
+)
 
-print("TEST population verification: PASSED")
+assert len(numeric_features) == 78
+
+assert len(categorical_features) == 4
+
+assert abs(
+
+    CV_SELECTED_THRESHOLD - DEV_THRESHOLD
+
+) < 1e-9, (
+    "Unexpected model threshold"
+)
+
+assert cv_test_result["population"] == 1689119
+
+assert cv_test_result["actual_churn"] == 23990
+
+assert cv_test_result["tp"] == 6656
+
+assert cv_test_result["fn"] == 17334
+
+assert cv_test_result["fp"] == 132052
+
+assert cv_test_result["tn"] == 1533077
+
+assert mlflow.active_run() is None, (
+
+    "An MLflow run is already active. "
+    "Do not close it automatically."
+
+)
+
+print(
+    "Temporal folds completed:",
+    len(CV_RESULTS)
+)
+
+print(
+    "Raw features:",
+    len(raw_features)
+)
+
+print(
+    "Selected threshold:",
+    DEV_THRESHOLD
+)
+
+print("DEV candidate verification: PASSED")
 
 
 # =================================================
-# 3. DISTRIBUTED TEST SCORING
+# 3. REUSE EXISTING XGBOOST MLFLOW EXPERIMENT
 # =================================================
 
-try:
+print("\n=== MLFLOW EXPERIMENT VERIFICATION ===")
 
-    print("\n=== FULL TEST SCORING STARTED ===")
+client = MlflowClient()
 
-    cv_test_scores = (
+previous_run = client.get_run(
 
-        cv_final_model.transform(
-            cv_test_data
+    XGB_RUN_ID
+
+)
+
+experiment_id = (
+
+    previous_run.info.experiment_id
+
+)
+
+experiment = client.get_experiment(
+
+    experiment_id
+
+)
+
+print("Experiment ID:", experiment_id)
+
+print("Experiment name:", experiment.name)
+
+print(
+
+    "Previous XGBoost run ID:",
+
+    XGB_RUN_ID
+
+)
+
+print("Experiment verification: PASSED")
+
+
+# =================================================
+# 4. PREPARE FEATURE CONTRACT
+# =================================================
+
+print("\n=== FEATURE CONTRACT ===")
+
+feature_schema = [
+
+    {
+
+        "name": field.name,
+
+        "data_type":
+            field.dataType.simpleString(),
+
+        "nullable":
+            field.nullable
+
+    }
+
+    for field in cv_test_data.schema.fields
+
+    if field.name in raw_features
+
+]
+
+assert len(feature_schema) == 82
+
+print(
+
+    "Raw feature count:",
+
+    len(raw_features)
+
+)
+
+print(
+
+    "Numeric feature count:",
+
+    len(numeric_features)
+
+)
+
+print(
+
+    "Categorical feature count:",
+
+    len(categorical_features)
+
+)
+
+print("Feature contract: PASSED")
+
+
+# =================================================
+# 5. PREPARE DEV MODEL METADATA
+# =================================================
+
+metadata = {
+
+    "model_name":
+        DEV_MODEL_NAME,
+
+    "environment":
+        "DEV",
+
+    "model_status":
+        DEV_MODEL_STATUS,
+
+    "algorithm":
+        "SparkXGBClassifier",
+
+    "horizon_months":
+        3,
+
+    "selected_threshold":
+        DEV_THRESHOLD,
+
+    "threshold_selection":
+        "Maximum mean validation F2 across three folds",
+
+    "source_xgboost_run_id":
+        XGB_RUN_ID,
+
+    "training_rows":
+        8298008,
+
+    "training_positive_records":
+        211074,
+
+    "training_start":
+        "2024-04-30",
+
+    "training_end":
+        "2025-01-31",
+
+    "temporal_folds":
+        3,
+
+    "raw_feature_count":
+        82,
+
+    "numeric_feature_count":
+        78,
+
+    "categorical_feature_count":
+        4,
+
+    "numeric_features":
+        numeric_features,
+
+    "categorical_features":
+        categorical_features,
+
+    "raw_features":
+        raw_features,
+
+    "feature_schema":
+        feature_schema,
+
+    "feature_table_version":
+        31,
+
+    "ground_truth_version":
+        3,
+
+    "split_version":
+        0,
+
+    "class_weighting":
+        "balanced",
+
+    "production_approved":
+        False,
+
+    "business_targets_met":
+        False,
+
+    "probability_calibrated":
+        False,
+
+    "reserved_qa_evaluated":
+        False,
+
+    "test_used_for_development_comparison":
+        True,
+
+    "batch_input_mode":
+        "FEATURE_TABLE",
+
+    "silver_decryption_status":
+        "PENDING_APPROVED_UTILITY",
+
+    "limitations": [
+
+        "Business precision and recall targets not met",
+
+        "High false-positive rate",
+
+        "Historical feature availability differences",
+
+        "Temporal cohort distribution changes",
+
+        "Existing hyperparameters reused across folds",
+
+        "Model score is not a calibrated churn probability"
+
+    ]
+
+}
+
+
+# =================================================
+# 6. PREPARE EVALUATION ARTIFACTS
+# =================================================
+
+fold_summary = json.loads(
+
+    cv_results_pdf.to_json(
+        orient="records"
+    )
+
+)
+
+threshold_summary = json.loads(
+
+    cv_common_thresholds.to_json(
+        orient="records"
+    )
+
+)
+
+test_summary = json.loads(
+
+    pd.DataFrame(
+
+        [cv_test_result]
+
+    ).to_json(
+        orient="records"
+    )
+
+)[0]
+
+comparison_summary = json.loads(
+
+    final_comparison_pdf.to_json(
+        orient="records"
+    )
+
+)
+
+print("\n=== METADATA PREPARATION ===")
+
+print("Model configuration: Available")
+
+print("Feature contract: Available")
+
+print("Temporal CV results: Available")
+
+print("Threshold analysis: Available")
+
+print("Development TEST metrics: Available")
+
+print("Final model comparison: Available")
+
+print("Metadata preparation: PASSED")
+
+
+# =================================================
+# 7. CREATE NEW DEV MLFLOW RUN
+# =================================================
+
+print("\n=== SAVING DEV MODEL CANDIDATE ===")
+
+with mlflow.start_run(
+
+    experiment_id=experiment_id,
+
+    run_name=DEV_RUN_NAME
+
+) as run:
+
+    DEV_RUN_ID = run.info.run_id
+
+    print(
+
+        "New DEV MLflow Run ID:",
+
+        DEV_RUN_ID
+
+    )
+
+
+    # =============================================
+    # 8. LOG DEV MODEL TAGS
+    # =============================================
+
+    mlflow.set_tags({
+
+        "environment":
+            "DEV",
+
+        "purpose":
+            "dev_batch_scoring_and_functional_qa",
+
+        "model_status":
+            DEV_MODEL_STATUS,
+
+        "approval_status":
+            "provisional",
+
+        "production_approved":
+            "false",
+
+        "reserved_qa_evaluated":
+            "false",
+
+        "business_targets_met":
+            "false",
+
+        "probability_calibrated":
+            "false",
+
+        "source_run_id":
+            XGB_RUN_ID,
+
+        "prediction_horizon":
+            "3m",
+
+        "model_selection":
+            "temporal_cv_f2",
+
+        "batch_input_mode":
+            "FEATURE_TABLE",
+
+        "silver_decryption_status":
+            "pending_approved_utility"
+
+    })
+
+
+    # =============================================
+    # 9. LOG MODEL PARAMETERS
+    # =============================================
+
+    mlflow.log_params({
+
+        "model_name":
+            DEV_MODEL_NAME,
+
+        "environment":
+            "DEV",
+
+        "horizon_months":
+            3,
+
+        "selected_threshold":
+            DEV_THRESHOLD,
+
+        "temporal_folds":
+            3,
+
+        "training_rows":
+            8298008,
+
+        "training_positive_records":
+            211074,
+
+        "raw_features":
+            82,
+
+        "numeric_features":
+            78,
+
+        "categorical_features":
+            4,
+
+        "feature_version":
+            31,
+
+        "ground_truth_version":
+            3,
+
+        "split_version":
+            0,
+
+        "class_weighting":
+            "balanced",
+
+        "num_workers":
+            4,
+
+        "n_estimators":
+            200,
+
+        "max_depth":
+            5,
+
+        "learning_rate":
+            0.10553313644875513,
+
+        "subsample":
+            0.6610062356692044,
+
+        "colsample_bytree":
+            0.9328174871776966
+
+    })
+
+    print("Parameter logging: PASSED")
+
+
+    # =============================================
+    # 10. LOG TEMPORAL CV AND TEST METRICS
+    # =============================================
+
+    mlflow.log_metrics({
+
+        "cv_mean_precision":
+            float(cv_selected["mean_precision"]),
+
+        "cv_mean_recall":
+            float(cv_selected["mean_recall"]),
+
+        "cv_mean_f2":
+            float(cv_selected["mean_f2"]),
+
+        "cv_min_precision":
+            float(cv_selected["min_precision"]),
+
+        "cv_min_recall":
+            float(cv_selected["min_recall"]),
+
+        "cv_min_f2":
+            float(cv_selected["min_f2"]),
+
+        "test_precision":
+            float(cv_test_result["precision"]),
+
+        "test_recall":
+            float(cv_test_result["recall"]),
+
+        "test_f2":
+            float(cv_test_result["f2"]),
+
+        "test_roc_auc":
+            float(cv_test_result["roc_auc"]),
+
+        "test_pr_auc":
+            float(cv_test_result["pr_auc"]),
+
+        "test_tp":
+            float(cv_test_result["tp"]),
+
+        "test_fp":
+            float(cv_test_result["fp"]),
+
+        "test_fn":
+            float(cv_test_result["fn"]),
+
+        "test_tn":
+            float(cv_test_result["tn"])
+
+    })
+
+    print("Metric logging: PASSED")
+
+
+    # =============================================
+    # 11. SAVE MODEL DOCUMENTATION ARTIFACTS
+    # =============================================
+
+    mlflow.log_dict(
+
+        metadata,
+
+        "dev_candidate_metadata.json"
+
+    )
+
+    mlflow.log_dict(
+
+        {"folds": fold_summary},
+
+        "temporal_cv_fold_summary.json"
+
+    )
+
+    mlflow.log_dict(
+
+        {"thresholds": threshold_summary},
+
+        "temporal_cv_threshold_summary.json"
+
+    )
+
+    mlflow.log_dict(
+
+        test_summary,
+
+        "development_test_metrics.json"
+
+    )
+
+    mlflow.log_dict(
+
+        {"models": comparison_summary},
+
+        "final_model_comparison.json"
+
+    )
+
+    mlflow.log_dict(
+
+        {"features": CV_MISSING_FEATURES},
+
+        "historical_feature_availability.json"
+
+    )
+
+    mlflow.log_dict(
+
+        {
+
+            "raw_features": raw_features,
+
+            "numeric_features": numeric_features,
+
+            "categorical_features":
+                categorical_features,
+
+            "feature_schema": feature_schema
+
+        },
+
+        "dev_feature_contract.json"
+
+    )
+
+    print("Metadata artifact logging: PASSED")
+
+
+    # =============================================
+    # 12. SAVE COMPLETE FITTED DEV PIPELINE
+    # =============================================
+
+    print("\n=== SAVING DEV PIPELINE ARTIFACT ===")
+
+    # No registered_model_name is provided.
+    #
+    # This saves the trained model in MLflow
+    # without registering a Unity Catalog model.
+
+    saved_model_info = mlflow.spark.log_model(
+
+        spark_model=cv_final_model,
+
+        artifact_path=DEV_ARTIFACT_NAME
+
+    )
+
+    DEV_MODEL_URI = saved_model_info.model_uri
+
+    print("DEV pipeline saved successfully")
+
+    print(
+
+        "DEV Model URI:",
+
+        DEV_MODEL_URI
+
+    )
+
+
+    # =============================================
+    # 13. SAVE DEV BATCH SCORING CONTRACT
+    # =============================================
+
+    dev_scoring_contract = {
+
+        "environment":
+            "DEV",
+
+        "model_name":
+            DEV_MODEL_NAME,
+
+        "model_status":
+            DEV_MODEL_STATUS,
+
+        "run_id":
+            DEV_RUN_ID,
+
+        "model_uri":
+            DEV_MODEL_URI,
+
+        "threshold":
+            DEV_THRESHOLD,
+
+        "horizon_months":
+            3,
+
+        "raw_feature_count":
+            82,
+
+        "batch_input_mode":
+            "FEATURE_TABLE",
+
+        "ground_truth_required_for_scoring":
+            False,
+
+        "class_weight_required_for_scoring":
+            False,
+
+        "silver_decryption_status":
+            "PENDING_APPROVED_UTILITY",
+
+        "reserved_qa_evaluated":
+            False,
+
+        "production_approved":
+            False
+
+    }
+
+    mlflow.log_dict(
+
+        dev_scoring_contract,
+
+        "dev_scoring_contract.json"
+
+    )
+
+    print("DEV scoring contract saved")
+
+
+    # =============================================
+    # 14. RELOAD THE SAVED DEV MODEL
+    # =============================================
+
+    print("\n=== DEV MODEL RELOAD VERIFICATION ===")
+
+    dev_saved_pipeline = mlflow.spark.load_model(
+
+        DEV_MODEL_URI
+
+    )
+
+    print(
+
+        "Reloaded pipeline stages:",
+
+        len(dev_saved_pipeline.stages)
+
+    )
+
+    assert (
+
+        len(dev_saved_pipeline.stages)
+
+        ==
+
+        len(cv_final_model.stages)
+
+    ), "Pipeline stage count mismatch"
+
+    for i, stage in enumerate(
+        dev_saved_pipeline.stages
+    ):
+
+        print(
+
+            i,
+
+            type(stage).__name__
+
         )
+
+    print("DEV model reload: PASSED")
+
+
+    # =============================================
+    # 15. LABEL-FREE BATCH INFERENCE SMOKE TEST
+    # =============================================
+
+    print("\n=== LABEL-FREE INFERENCE TEST ===")
+
+    # Use previously evaluated development records.
+    # Do not provide ground truth or class weights.
+
+    smoke_input = (
+
+        cv_test_data
 
         .select(
 
             "account_id",
+
             "as_of_date",
-            F.col(TEST_LABEL),
 
-            F.when(
-                F.col("probability").isNotNull(),
-
-                vector_to_array(
-                    F.col("probability")
-                )[1]
-
-            ).cast("double").alias(TEST_SCORE)
+            *raw_features
 
         )
+
+        .limit(100)
 
         .persist(
+
             StorageLevel.MEMORY_AND_DISK
+
         )
 
     )
 
-    score_check = cv_test_scores.agg(
+    try:
 
-        F.count("*").alias("rows"),
+        assert smoke_input.count() == 100
 
-        F.min(
-            TEST_SCORE
-        ).alias("min_score"),
+        assert "_cv_label" not in smoke_input.columns
 
-        F.max(
-            TEST_SCORE
-        ).alias("max_score"),
+        assert "class_weight" not in smoke_input.columns
 
-        F.avg(
-            TEST_SCORE
-        ).alias("mean_score"),
+        # In-memory model predictions
 
-        F.sum(
-            F.when(
-                F.col(TEST_SCORE).isNull()
-                | F.isnan(F.col(TEST_SCORE))
-                | (F.col(TEST_SCORE) < 0)
-                | (F.col(TEST_SCORE) > 1),
-                1
-            ).otherwise(0)
-        ).alias("invalid_scores")
+        memory_scores = (
 
-    ).first().asDict()
+            cv_final_model.transform(
 
-    print(score_check)
+                smoke_input
 
-    assert score_check["rows"] == EXPECTED_ROWS
-
-    assert score_check["invalid_scores"] == 0
-
-    print("TEST scoring: PASSED")
-
-
-    # =============================================
-    # 4. THRESHOLD-INDEPENDENT PERFORMANCE
-    # =============================================
-
-    print("\n=== TEST AUC METRICS ===")
-
-    cv_test_roc_auc = BinaryClassificationEvaluator(
-        labelCol=TEST_LABEL,
-        rawPredictionCol=TEST_SCORE,
-        metricName="areaUnderROC"
-    ).evaluate(cv_test_scores)
-
-    cv_test_pr_auc = BinaryClassificationEvaluator(
-        labelCol=TEST_LABEL,
-        rawPredictionCol=TEST_SCORE,
-        metricName="areaUnderPR"
-    ).evaluate(cv_test_scores)
-
-    print("ROC-AUC:", cv_test_roc_auc)
-
-    print("PR-AUC:", cv_test_pr_auc)
-
-
-    # =============================================
-    # 5. APPLY FROZEN VALIDATION THRESHOLD
-    # =============================================
-
-    print("\n=== CLASSIFICATION PERFORMANCE ===")
-
-    predicted_churn = (
-        F.col(TEST_SCORE) >= FINAL_THRESHOLD
-    )
-
-    actual_positive = (
-        F.col(TEST_LABEL) == 1
-    )
-
-    actual_negative = (
-        F.col(TEST_LABEL) == 0
-    )
-
-    cv_counts = cv_test_scores.agg(
-
-        F.sum(
-            F.when(
-                predicted_churn & actual_positive,
-                1
-            ).otherwise(0)
-        ).alias("tp"),
-
-        F.sum(
-            F.when(
-                predicted_churn & actual_negative,
-                1
-            ).otherwise(0)
-        ).alias("fp"),
-
-        F.sum(
-            F.when(
-                ~predicted_churn & actual_positive,
-                1
-            ).otherwise(0)
-        ).alias("fn"),
-
-        F.sum(
-            F.when(
-                ~predicted_churn & actual_negative,
-                1
-            ).otherwise(0)
-        ).alias("tn")
-
-    ).first().asDict()
-
-
-    # =============================================
-    # 6. METRIC CALCULATION
-    # =============================================
-
-    def make_test_result(
-        model,
-        threshold,
-        tp,
-        fp,
-        fn,
-        tn,
-        roc_auc,
-        pr_auc
-    ):
-
-        precision = (
-            tp / (tp + fp)
-            if tp + fp > 0
-            else 0.0
-        )
-
-        recall = (
-            tp / (tp + fn)
-            if tp + fn > 0
-            else 0.0
-        )
-
-        f2 = (
-            5 * tp
-            / (5 * tp + 4 * fn + fp)
-
-            if 5 * tp + 4 * fn + fp > 0
-
-            else 0.0
-        )
-
-        return {
-
-            "model": model,
-
-            "threshold": threshold,
-
-            "population": tp + fp + fn + tn,
-
-            "actual_churn": tp + fn,
-
-            "predicted_churn": tp + fp,
-
-            "tp": tp,
-
-            "fp": fp,
-
-            "fn": fn,
-
-            "tn": tn,
-
-            "precision": precision,
-
-            "recall": recall,
-
-            "missed_churn_pct":
-                100 * (1 - recall),
-
-            "f2": f2,
-
-            "roc_auc": roc_auc,
-
-            "pr_auc": pr_auc,
-
-            "both_targets_met": (
-                precision >= 0.60
-                and recall >= 0.70
             )
-        }
 
+            .select(
 
-    cv_test_result = make_test_result(
+                "account_id",
 
-        "XGBOOST_TEMPORAL_CV",
+                "as_of_date",
 
-        FINAL_THRESHOLD,
+                vector_to_array(
 
-        cv_counts["tp"],
+                    F.col("probability")
 
-        cv_counts["fp"],
+                )[1].alias("original_score")
 
-        cv_counts["fn"],
-
-        cv_counts["tn"],
-
-        cv_test_roc_auc,
-
-        cv_test_pr_auc
-
-    )
-
-    assert (
-        cv_test_result["population"]
-        == EXPECTED_ROWS
-    )
-
-    assert (
-        cv_test_result["actual_churn"]
-        == EXPECTED_POSITIVES
-    )
-
-    for key, value in cv_test_result.items():
-
-        print(f"{key}: {value}")
-
-
-    # =============================================
-    # 7. MONTH-WISE PERFORMANCE
-    # =============================================
-
-    print("\n=== MONTH-WISE TEST PERFORMANCE ===")
-
-    monthly_result = cv_test_scores.groupBy(
-        "as_of_date"
-    ).agg(
-
-        F.count("*").alias("population"),
-
-        F.sum(
-            TEST_LABEL
-        ).alias("actual_churn"),
-
-        F.sum(
-            F.when(
-                predicted_churn & actual_positive,
-                1
-            ).otherwise(0)
-        ).alias("tp"),
-
-        F.sum(
-            F.when(
-                predicted_churn & actual_negative,
-                1
-            ).otherwise(0)
-        ).alias("fp"),
-
-        F.sum(
-            F.when(
-                ~predicted_churn & actual_positive,
-                1
-            ).otherwise(0)
-        ).alias("fn"),
-
-        F.sum(
-            F.when(
-                ~predicted_churn & actual_negative,
-                1
-            ).otherwise(0)
-        ).alias("tn")
-
-    ).withColumn(
-
-        "precision_pct",
-
-        F.when(
-            F.col("tp") + F.col("fp") > 0,
-
-            F.round(
-                100 * F.col("tp")
-                / (
-                    F.col("tp")
-                    + F.col("fp")
-                ),
-                4
             )
-        ).otherwise(0.0)
 
-    ).withColumn(
+        )
 
-        "recall_pct",
+        # Persisted and reloaded model predictions
 
-        F.when(
-            F.col("actual_churn") > 0,
+        saved_scores = (
 
-            F.round(
-                100 * F.col("tp")
-                / F.col("actual_churn"),
-                4
+            dev_saved_pipeline.transform(
+
+                smoke_input
+
             )
-        ).otherwise(0.0)
 
-    ).orderBy(
-        "as_of_date"
-    )
+            .select(
 
-    display(monthly_result)
+                "account_id",
 
+                "as_of_date",
 
-    # =============================================
-    # 8. EXISTING MODEL COMPARISON
-    # =============================================
+                vector_to_array(
 
-    old_xgb_result = make_test_result(
+                    F.col("probability")
 
-        "OPTUNA_XGBOOST",
+                )[1].alias("reloaded_score")
 
-        0.845,
+            )
 
-        2257,
-
-        46789,
-
-        21733,
-
-        1618340,
-
-        0.7709453315200927,
-
-        0.03673696240404125
-
-    )
-
-    rf_result = make_test_result(
-
-        "OPTUNA_RANDOM_FOREST",
-
-        0.036,
-
-        618,
-
-        2678,
-
-        23372,
-
-        1662451,
-
-        0.6183286226049728,
-
-        0.03601580324032222
-
-    )
-
-    lr_result = make_test_result(
-
-        "TUNED_LOGISTIC_REGRESSION",
-
-        0.25,
-
-        162,
-
-        197,
-
-        23828,
-
-        1664932,
-
-        0.7291159593536704,
-
-        0.04433471527858782
-
-    )
-
-    final_comparison_pdf = pd.DataFrame([
-
-        cv_test_result,
-
-        old_xgb_result,
-
-        rf_result,
-
-        lr_result
-
-    ]).sort_values(
-
-        "f2",
-
-        ascending=False
-
-    )
-
-    print("\n=== FINAL MODEL COMPARISON ===")
-
-    display(final_comparison_pdf)
-
-    print(
-        final_comparison_pdf.to_string(
-            index=False,
-            float_format=lambda x: f"{x:.6f}"
         )
-    )
 
+        # Verify reproduction of model scores.
 
-    # =============================================
-    # 9. IMPROVEMENT AGAINST PREVIOUS XGBOOST
-    # =============================================
+        reproduction = (
 
-    print("\n=== NEW VS PREVIOUS XGBOOST ===")
+            memory_scores.join(
 
-    print(
+                saved_scores,
 
-        "Additional churn records detected:",
+                [
 
-        cv_test_result["tp"]
-        - old_xgb_result["tp"]
+                    "account_id",
 
-    )
+                    "as_of_date"
 
-    print(
+                ],
 
-        "False negatives reduced by:",
+                "inner"
 
-        old_xgb_result["fn"]
-        - cv_test_result["fn"]
+            )
 
-    )
+            .agg(
 
-    print(
+                F.count("*").alias("rows"),
 
-        "Additional false positives:",
+                F.sum(
 
-        cv_test_result["fp"]
-        - old_xgb_result["fp"]
+                    F.when(
 
-    )
+                        F.col("original_score").isNull()
 
-    print(
+                        | F.col("reloaded_score").isNull()
 
-        "Recall change (percentage points):",
+                        | F.isnan(
+                            F.col("original_score")
+                        )
 
-        round(
+                        | F.isnan(
+                            F.col("reloaded_score")
+                        )
 
-            100 * (
-                cv_test_result["recall"]
-                - old_xgb_result["recall"]
-            ),
+                        | (
+                            F.col("reloaded_score") < 0
+                        )
 
-            4
+                        | (
+                            F.col("reloaded_score") > 1
+                        ),
+
+                        1
+
+                    ).otherwise(0)
+
+                ).alias("invalid_scores"),
+
+                F.max(
+
+                    F.abs(
+
+                        F.col("original_score")
+
+                        -
+
+                        F.col("reloaded_score")
+
+                    )
+
+                ).alias("max_score_difference"),
+
+                F.sum(
+
+                    F.when(
+
+                        (
+
+                            F.col("original_score")
+                            >= DEV_THRESHOLD
+
+                        )
+
+                        !=
+
+                        (
+
+                            F.col("reloaded_score")
+                            >= DEV_THRESHOLD
+
+                        ),
+
+                        1
+
+                    ).otherwise(0)
+
+                ).alias("prediction_mismatches")
+
+            )
+
+            .first()
+
+            .asDict()
+
         )
-    )
 
-    print(
+        print(reproduction)
 
-        "Precision change (percentage points):",
 
-        round(
+        # =========================================
+        # 16. VERIFY MODEL REPRODUCTION
+        # =========================================
 
-            100 * (
-                cv_test_result["precision"]
-                - old_xgb_result["precision"]
-            ),
+        assert reproduction["rows"] == 100
 
-            4
+        assert reproduction["invalid_scores"] == 0
+
+        assert (
+
+            reproduction["max_score_difference"]
+
+            <= 0.000001
+
+        ), "Reloaded model scores do not match"
+
+        assert (
+
+            reproduction["prediction_mismatches"]
+
+            == 0
+
+        ), "Reloaded model predictions do not match"
+
+        mlflow.log_dict(
+
+            reproduction,
+
+            "dev_model_reload_verification.json"
+
         )
-    )
 
-    print(
+        mlflow.set_tag(
 
-        "F2 change:",
+            "artifact_verification",
 
-        round(
+            "PASSED"
 
-            cv_test_result["f2"]
-            - old_xgb_result["f2"],
-
-            6
         )
-    )
 
+        mlflow.set_tag(
 
-    # =============================================
-    # 10. FINAL STATUS
-    # =============================================
+            "label_free_inference",
 
-    print("\n" + "=" * 70)
+            "PASSED"
 
-    print(
-        "TEMPORAL CV XGBOOST TEST EVALUATION COMPLETED"
-    )
-
-    print("Models trained: 0")
-    print("Models registered: 0")
-    print("Tables modified: 0")
-    print("Ground truth modified: No")
-    print("Threshold retuning performed: No")
-    print("Reserved QA evaluated: No")
-
-    print(
-        "CV model retained in session:",
-        cv_final_model is not None
-    )
-
-finally:
-
-    if cv_test_scores is not None:
-
-        cv_test_scores.unpersist()
-
-    print(
-
-        "Total runtime (minutes):",
-
-        round(
-
-            (
-                time.time() - start_time
-            ) / 60,
-
-            2
         )
+
+        print("Label-free inference: PASSED")
+
+        print("Model reproduction: PASSED")
+
+        print("DEV batch inference smoke test: PASSED")
+
+    finally:
+
+        if smoke_input is not None:
+
+            smoke_input.unpersist()
+
+
+# =================================================
+# 17. VERIFY COMPLETED MLFLOW RUN
+# =================================================
+
+print("\n=== FINAL MLFLOW RUN VERIFICATION ===")
+
+saved_run = client.get_run(
+
+    DEV_RUN_ID
+
+)
+
+assert saved_run.info.status == "FINISHED"
+
+assert (
+
+    saved_run.data.tags.get(
+
+        "artifact_verification"
+
     )
+
+    == "PASSED"
+
+)
+
+assert (
+
+    saved_run.data.tags.get(
+
+        "label_free_inference"
+
+    )
+
+    == "PASSED"
+
+)
+
+assert (
+
+    saved_run.data.tags.get(
+
+        "environment"
+
+    )
+
+    == "DEV"
+
+)
+
+print("MLflow run status:", saved_run.info.status)
+
+print("Final run verification: PASSED")
+
+
+# =================================================
+# 18. FINAL DEV MODEL SUMMARY
+# =================================================
+
+print("\n" + "=" * 70)
+
+print("DEV MODEL CANDIDATE SAVE COMPLETED")
+
+print("Environment: DEV")
+
+print("Model name:", DEV_MODEL_NAME)
+
+print("Run name:", DEV_RUN_NAME)
+
+print("Model status:", DEV_MODEL_STATUS)
+
+print("MLflow experiment ID:", experiment_id)
+
+print("DEV MLflow Run ID:", DEV_RUN_ID)
+
+print("DEV Model URI:", DEV_MODEL_URI)
+
+print("Prediction horizon: 3 months")
+
+print("Selected threshold:", DEV_THRESHOLD)
+
+print("Raw features: 82")
+
+print("Numeric features: 78")
+
+print("Categorical features: 4")
+
+print("Model reload verification: PASSED")
+
+print("Label-free batch inference: PASSED")
+
+print("Model reproduction: PASSED")
+
+print("Models retrained: 0")
+
+print("New MLflow runs created: 1")
+
+print("Unity Catalog models registered: 0")
+
+print("Delta tables modified: 0")
+
+print("Ground truth modified: No")
+
+print("Reserved QA evaluated: No")
+
+print("Production approved: No")
+
+print(
+
+    "Silver decryption integration:",
+
+    "PENDING_APPROVED_UTILITY"
+
+)
+
+print("=" * 70)
+
+print(
+
+    "Runtime (minutes):",
+
+    round(
+
+        (
+
+            time.time() - start_time
+
+        ) / 60,
+
+        2
+
+    )
+
+)
