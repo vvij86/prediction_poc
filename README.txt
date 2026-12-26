@@ -1,4 +1,10 @@
-job_mscs_mrt_batch_scoring_3m_dev
+[
+  "--preflight",
+  "--scoring-date",
+  "2025-10-31",
+  "--feature-delta-version",
+  "31"
+]
 
 
 
