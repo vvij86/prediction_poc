@@ -1,30 +1,25 @@
-Decision: use option B, an explicit ordered slot-to-feature
-mapping derived from the actual fitted pipeline.
+Final decisions:
 
-The 10 additional candidate features are:
+1. Derive ambiguous features dynamically using
+ambiguous_requires_confirmation=True. Do not hardcode
+their names or count. Runtime reported 4; exclude all
+flagged features regardless of count.
 
-days_since_last_helpline_contact
-days_since_last_investment_switch_activity
-days_since_last_retirement_planning_activity
-days_since_last_transfer_intent_activity
-investment_switch_activity_count_12m
-recent_investment_switch_activity_count_90d
-recent_retirement_planning_activity_count_90d
-recent_transfer_intent_activity_count_90d
-retirement_planning_activity_count_12m
-transfer_intent_activity_count_12m
+2. Confirm separate CANDIDATE_82_DRIVER_REGISTRY.
+Preserve the legacy 72-feature registry unchanged.
 
-None has a confirmed approved driver label yet.
-Represent them explicitly as pending approval and
-behavioural_eligible=False in the candidate registry.
-No placeholder labels may appear in output.
+3. Suppress registered pending/non-behavioural features
+from displayed drivers. Raise on unknown/unregistered
+features, incomplete slot mapping, or any ineligible
+label leaking into final driver output.
 
-Identify the existing 4 ambiguous features using
-ambiguous_requires_confirmation and keep them ineligible.
+4. Confirm explicit ordered mapping from fitted pipeline
+metadata and preprocessing stages, validated against
+the saved feature contract and booster dimension.
 
-Retain all 82 features for prediction and calculate SHAP
-over all 546 slots before filtering displayed drivers.
-Preserve legacy defaults, strict validation and write blockers.
+Return NULL if no eligible positive driver exists.
+Preserve prediction parity and SHAP additivity checks.
 
-Proceed with the minimal parameterised patch and batch
-integration. Do not execute code or create new files.
+Proceed with the minimal patch and batch integration.
+Keep writes disabled. No further analysis-only summary.
+Do not execute code.
