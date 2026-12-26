@@ -1,67 +1,48 @@
-import json
-from mlflow.tracking import MlflowClient
+Make a minimal fix in 04_ml_mscs_mrt_batch_validation.py,
+inside validate_contracts().
 
-RUN_ID = "1f2d5675c7ed478ca55cbdb5eff4f790"
+Databricks preflight now passes all mandatory dependency
+checks and successfully retrieves the MLflow artifacts,
+but reports blocked_contract_mismatch.
 
-client = MlflowClient()
+Our actual saved model metadata uses:
 
-artifact_names = [
-    "dev_feature_contract.json",
-    "dev_scoring_contract.json",
-    "dev_candidate_metadata.json"
-]
+- raw_features
+- feature_schema (list of dictionaries containing
+  name, data_type and nullable)
+- numeric_features
+- categorical_features
+- horizon_months
+- selected_threshold
 
-print("=== SAVED MODEL CONTRACT VERIFICATION ===")
+Update the existing contract parser to:
 
-for artifact_name in artifact_names:
+1. Support feature_schema as an additional fallback
+   when features and final_model_features are absent.
 
-    print("\n" + "=" * 60)
-    print("Artifact:", artifact_name)
+2. Where raw_features is provided, validate its
+   consistency with the parsed feature schema.
 
-    local_path = client.download_artifacts(
-        RUN_ID,
-        artifact_name
-    )
+3. Support classification_threshold, selected_threshold
+   and threshold as scoring contract field names.
 
-    with open(local_path, "r") as f:
-        artifact_data = json.load(f)
+4. Validate that all available threshold evidence
+   consistently matches the configured threshold 0.64.
 
-    print("JSON type:", type(artifact_data).__name__)
+Preserve all existing validation safeguards, including
+82 raw features, 78 numeric features, 4 categorical
+features, datatypes, forbidden features, model URI,
+run ID and 3-month horizon.
 
-    if isinstance(artifact_data, dict):
+Do not bypass validation, hardcode missing evidence
+or modify the saved MLflow artifacts.
 
-        print("Top-level keys:", list(artifact_data.keys()))
+Modify only the necessary validation code.
 
-        for key, value in artifact_data.items():
+Do not inspect or rewrite unrelated files.
+Do not create files or subfolders.
+Do not change dependencies, job parameters or model.
+Do not retrain anything.
 
-            if isinstance(value, list):
-
-                print(f"{key}: list, length={len(value)}")
-
-                if key == "feature_schema":
-                    print("Schema sample:", value[:2])
-
-            elif isinstance(value, dict):
-
-                print(f"{key}: dictionary")
-                print("Nested keys:", list(value.keys())[:10])
-
-            elif isinstance(value, (str, int, float, bool)):
-
-                if key in [
-                    "model_name",
-                    "model_status",
-                    "prediction_horizon_months",
-                    "horizon_months",
-                    "threshold",
-                    "selected_threshold",
-                    "classification_threshold"
-                ]:
-                    print(f"{key}: {value}")
-                else:
-                    print(f"{key}: {type(value).__name__}")
-
-            else:
-                print(f"{key}: {type(value).__name__}")
-
-print("\n=== CONTRACT VERIFICATION COMPLETED ===")
+Perform syntax validation and provide a brief summary.
+Keep the implementation minimal to conserve credits.
