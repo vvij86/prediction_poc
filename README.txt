@@ -1,15 +1,13 @@
-Inspect EXACT_TRAINED_MODEL_FEATURES, FEATURE_DRIVER_REGISTRY
-and the SHAP helper functions in ml_mscs_mrt_model_scoring.py.
+Based on your findings, provide one standalone read-only
+Databricks Python diagnostic cell to compare the saved
+DEV candidate MLflow feature contract against
+EXACT_TRAINED_MODEL_FEATURES and FEATURE_DRIVER_REGISTRY.
 
-Compare them with the new batch scoring implementation in
-02_ml_mscs_mrt_batch_scoring.py and its feature contract handling.
+Also inspect the fitted pipeline's actual vector dimension,
+slot metadata and mapping to original features using a
+small sample from feature Delta version 31, dated 2025-10-31.
 
-Identify registry coverage, scored DataFrame column compatibility,
-fitted vector mapping requirements and the exact minimal changes
-needed to reuse the existing SHAP helper.
-
-Preserve backward compatibility. Do not bypass validation.
-Check whether collect() retrieves full rows or only aggregates.
-If runtime artifact evidence is unavailable, explicitly state it.
-
-Read-only analysis. Do not modify files or execute code.
+Reuse the existing batch model loading logic.
+Print only aggregate counts, mapping coverage and mismatches.
+No member records, training, writes or file modifications.
+Return only the Python cell.
