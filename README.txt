@@ -1,70 +1,64 @@
 
-Fix the Databricks Python script job runtime error in:
+Investigate a focused Databricks Python script job
+runtime issue in the existing batch preflight.
 
-05_ml_mscs_mrt_batch_execution.py
+The Databricks job completed successfully, but the
+MLflow artifact inspection returned ModuleNotFoundError
+for all three required artifacts:
 
-Error:
+- dev_feature_contract.json
+- dev_candidate_metadata.json
+- dev_scoring_contract.json
 
-NameError: name '__file__' is not defined
+The output also reports:
 
-Traceback:
+configured_model_path_listed = False
+contract_validation = blocked_artifacts_unavailable
+entries_inspected = 0
 
-main() -> _load_modules() -> line 26
+The current exception handling reports only the
+exception type, not the actual missing module name.
 
-Current failing code:
+Inspect the existing MLflow imports and artifact
+inspection implementation in the batch Python files.
 
-directory = str(Path(__file__).resolve().parent)
+Make a minimal diagnostic enhancement to report:
 
-Databricks executes this workspace Python script through
-exec(compile(...)), and __file__ is unavailable.
+- Exact missing module name using exception.name
+  when available.
+- Sanitized exception message.
+- Which import or artifact operation failed.
+- Python runtime version.
+- Python executable.
+- MLflow import availability and version.
+- XGBoost import availability and version.
+- Databricks SDK import availability, if required.
 
-Implement robust script directory resolution that works
-both during normal Python execution and during this
-Databricks Python script job execution.
+Do not log secrets or credentials.
 
-Use __file__ when available.
+Determine whether the failed operation is caused by:
 
-When __file__ is unavailable, use the actual compiled
-script filename available through the execution
-function's code object, for example:
+- MLflow itself being unavailable.
+- A missing transitive dependency.
+- An incorrect import path.
+- An unavailable Databricks-specific dependency.
 
-_load_modules.__code__.co_filename
+Do not assume artifacts are missing when their
+inspection failed due to an import error.
 
-Validate that the resolved directory contains the
-expected central configuration and batch Python files.
+Do not install any libraries automatically.
+Do not change cluster configuration.
+Do not retrain models.
+Do not change the model URI.
+Do not modify output mappings.
+Do not enable output writes.
+Do not create any new files or subfolders.
 
-Do not rely blindly on the current working directory
-or sys.argv[0].
+Keep the existing preflight parameters unchanged.
 
-Do not hardcode user-specific Databricks workspace paths.
+Also distinguish clearly in the diagnostic summary
+between successful execution and failed mandatory
+dependency checks.
 
-If the script directory cannot be resolved, fail with
-a clear diagnostic message.
-
-Preserve the existing importlib module-loading approach
-for numeric-prefixed batch Python files.
-
-Check the remaining batch files for any similar
-unguarded __file__ references.
-
-Add a lightweight local test simulating execution via
-exec(compile(source, actual_filename, "exec"))
-without defining __file__.
-
-Do not change:
-
-- Existing Databricks job parameters.
-- Model URI.
-- Source configuration.
-- Output configuration.
-- Read-only preflight functionality.
-- Write safeguards.
-- File naming.
-- Directory structure.
-
-Do not create new files or subfolders.
-
-Make only the minimal runtime compatibility fix.
-
-Perform local syntax validation and report the exact
-changes made.
+Perform local syntax validation and provide the
+minimal changes made.
