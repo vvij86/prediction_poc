@@ -1,20 +1,22 @@
-Add a read-only diagnostic to the existing candidate
-82-feature SHAP execution path.
+Integrate the successfully validated candidate
+SHAP output into the existing batch scoring output.
 
-Print:
-1. Distinct primary and additional churn driver
-   descriptions with aggregate occurrence counts.
-2. Null primary driver count.
-3. Unexpected or unapproved driver count.
-4. Duplicate and missing account_id/as_of_date
-   key counts against the scored population.
+Join using account_id and as_of_date.
 
-Validate that static, ambiguous and pending-approval
-features are excluded before grouping and ranking
-displayed drivers.
+Populate:
+- primary_churn_driver
+- additional_churn_drivers
 
-Do not print member records or account IDs.
-Do not modify the legacy 72-feature path, model,
-thresholds, output mapping or write blockers.
+Validate one-to-one key matching, unchanged row
+counts, unchanged churn scores and predictions,
+and zero unexpected driver labels.
+
+Update output inspection to recognize the computed
+SHAP fields and their validation evidence.
+Retain all unresolved business approval and
+persistence blockers.
+
+Preserve the legacy 72-feature scoring path.
 No new files. No database writes.
-Keep changes minimal and run a syntax check.
+No model or threshold changes.
+Run syntax checks.
