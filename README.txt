@@ -1,17 +1,21 @@
-Cell 14 passed the provisional evidence checks but failed immediately during FULL_WRITE execution in Databricks with:
+The Databricks Cell 3 FULL_DRY_RUN scored all 842,259 records successfully with zero missing and extra keys, but failed after approximately 876 seconds.
 
-AttributeError: 'BatchConfig' object has no attribute 'persist_mode'
+Error:
 
-Identify and fix the root cause in ml_mscs_mrt_config.py and 05_ml_mscs_mrt_batch_execution.py.
+ValueError: Table names must be fully qualified strings
 
-Check the consistency of persist_mode versus persistence_mode across the CLI parser, BatchConfig, main(), run() and OutputConfig.
+The exception originates from _parts(name: str) in the batch output module, line 120, specifically the isinstance(name, str) check.
 
-Ensure the --persistence-mode APPLY argument is correctly propagated end-to-end, with DRY_RUN remaining the safe default.
+Investigate all _parts() callers reached by the DRY_RUN and APPLY persistence paths. Identify which non-string table name is being passed and fix the root cause, including any missing destination or reference table configuration propagation.
 
-Check all newly introduced persistence configuration attributes for similar missing fields or naming inconsistencies in a single pass.
+Verify the relevant function signatures and configuration attributes across BatchConfig, OutputConfig, inspect_output and persist_output.
 
-Preserve DEV_PROVISIONAL restrictions, evidence gates and BUSINESS_RELEASE safeguards.
+Preserve all existing target allowlists, evidence gates and BUSINESS_RELEASE safeguards. Do not suppress the exception or weaken table-name validation.
 
-Perform lightweight static and existing compatible configuration tests only. Do not install dependencies, retrain models, regenerate features, recreate tables or repeat completed validations.
+Perform lightweight configuration and function-call compatibility checks without executing scoring.
 
-Provide the minimal fix and confirm whether the existing Cell 14 can be rerun unchanged.
+Also provide a lightweight replacement for notebook Cell 3 that performs only runtime imports, dependency verification and module-path initialization, without executing another full dry run.
+
+I have already completed multiple full-volume dry runs. Do not ask me to repeat them.
+
+Provide the minimal fixes required before executing Cell 14 directly.
