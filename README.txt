@@ -1,14 +1,69 @@
-Do not repeat any completed validations or regenerate the evidence JSON.
+DEST = (
+    "mer_wealth_dev.mer_wealth_mra_mlops."
+    "mlchurnoutput_provisional_dev"
+)
 
-Provide the exact Databricks cells for the following remaining steps:
+REF = (
+    "mer_wealth_dev.mer_wealth_mra_mlops."
+    "member_retention_churn_model_output"
+)
 
-1. Create only the empty DEV provisional destination table using the existing 15-column reference schema and required Delta properties. Do not insert any data.
-2. Verify the destination table grants and inherited catalog/schema permissions before writing member-level data.
-3. Provide the existing FULL_WRITE + APPLY execution cell, gated on the reviewed and authorized provisional evidence.
-4. Provide the final post-write validation SQL.
+if spark.catalog.tableExists(DEST):
+    raise RuntimeError(
+        f"Table already exists: {DEST}. No changes made."
+    )
 
-Ensure draft evidence containing OWNER TO CONFIRM markers cannot satisfy the execution gate.
+ref_schema = spark.table(REF).schema
 
-Preserve the existing BUSINESS_RELEASE safeguards. Do not retrain the model, regenerate features, repeat the full dry run, or modify unrelated code.
+expected = [
+    "accountID",
+    "monthkey",
+    "fundID",
+    "membernumber",
+    "fundjoindate",
+    "model_version",
+    "ML Scoring Date",
+    "churn_probability",
+    "risk_band",
+    "primary_churn_driver",
+    "additional_churn_drivers",
+    "retention_category",
+    "current_account_fum_amount",
+    "audit_load_timestamp",
+    "audit_run_id"
+]
 
-The objective is to complete provisional DEV persistence for the 2025-10-31 snapshot, with an expected population of 842,259 accounts.
+assert ref_schema.fieldNames() == expected, \
+    "Reference schema does not match expected contract"
+
+ddl = ", ".join(
+    f"`{f.name}` {f.dataType.simpleString().upper()}"
+    + ("" if f.nullable else " NOT NULL")
+    for f in ref_schema.fields
+)
+
+spark.sql(f"""
+    CREATE TABLE {DEST} ({ddl})
+    USING DELTA
+    TBLPROPERTIES (
+        'delta.columnMapping.mode' = 'name'
+    )
+""")
+
+created = spark.table(DEST)
+
+assert created.count() == 0, "Destination is not empty"
+assert created.schema == ref_schema or [
+    (f.name, f.dataType, f.nullable)
+    for f in created.schema.fields
+] == [
+    (f.name, f.dataType, f.nullable)
+    for f in ref_schema.fields
+], "Schema mismatch"
+
+print("=== OUTPUT TABLE CREATED ===")
+print("Table:", DEST)
+print("Columns:", len(created.columns))
+print("Rows:", created.count())
+
+created.printSchema()
