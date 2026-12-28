@@ -1,17 +1,30 @@
-Cell 4 persist_output runtime test results:
+The latest Cell 4 execution after restarting Python confirms:
 
-- All five rejection checks passed.
-- Initial insert: 3 inserted, 0 updated, status merged_and_validated, PASS.
-- Same-month rerun: 0 inserted, 3 updated, status merged_and_validated, PASS.
-- New-month scenario failed with RuntimeError: Post-merge verification failed; review committed table.
-- Both synthetic tables were successfully cleaned up.
+input_month_rows_mismatch=False
+actual_input_month_rows=2
+expected_candidate_rows=2
 
-Inspect the actual persist_output() post-MERGE verification logic. Check whether it incorrectly compares the total historical table row count against the incoming snapshot row count instead of validating the relevant snapshot.
+untouched_history_mismatch=True
+actual_untouched_rows=3
+expected_untouched_rows=3
 
-Confirm the exact root cause before modifying anything. Apply only the minimum necessary correction. Preserve historical data, duplicate checks, schema checks and all approval safeguards.
+All five rejection checks, initial insertion and same-month update passed.
 
-Ensure failed validations report the actual and expected values.
+The new-month records match exactly, and historical row counts match, but historical row content comparison fails.
 
-Do not introduce additional tests, files or unrelated refactoring. Do not run full-volume scoring or install dependencies.
+Inspect 03_ml_mscs_mrt_batch_output.py, specifically persist_output() and _different_rows().
 
-Provide the exact modified file names so I can sync them and rerun Cell 4.
+Check:
+
+- Whether the pre-MERGE historical DataFrame is correctly pinned to the prior Delta version.
+- Whether both comparison DataFrames use identical column ordering and data types.
+- Whether audit timestamp columns or lazy DataFrame evaluation cause the mismatch.
+- Whether MERGE unexpectedly modifies historical values.
+
+Identify the root cause and apply the minimum necessary correction only if confirmed. Otherwise, add targeted diagnostics to identify differing columns and values using synthetic test data only.
+
+Do not exclude audit columns, weaken historical preservation checks, bypass assertions or modify approval gates.
+
+Do not create additional files, install dependencies, repeat full-volume scoring or perform unrelated refactoring.
+
+Provide the exact modified file names for Databricks synchronization.
