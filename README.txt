@@ -1,1 +1,14 @@
-Provide a standalone Databricks notebook cell to runtime-test the existing Delta MERGE implementation using synthetic data in a separate authorized DEV test table. Validate initial inserts, same-month rerun updates, zero duplicate keys, new-month inserts, preservation of historical months and actual Delta MERGE operation metrics. Reuse the existing MERGE implementation where possible. Do not modify the final mlchurnoutput table, fabricate business approval evidence, bypass production safeguards or execute database writes yourself. No model retraining or full-volume scoring is required.
+Correct merge_runtime_test_cell.py to match our
+existing 15-column reference table schema.
+
+churn_probability: DECIMAL(9,2)
+current_account_fum_amount: DECIMAL(16,2)
+
+Use the exact reference column names, order,
+types and nullability.
+
+Verify that synthetic score changes remain
+different after two-decimal rounding.
+
+Preserve all MERGE validation checks.
+Do not modify any other files.
