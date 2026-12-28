@@ -1,13 +1,20 @@
-Confirmed. For DEV_PROVISIONAL, set ML Scoring Date to the requested scoring snapshot date (2025-10-31), not the current execution date. Use audit_load_timestamp for the actual execution timestamp.
+Yes, continue. Complete the remaining implementation now.
 
-Reuse the existing computed risk bands, retention categories and candidate SHAP churn drivers wherever technically valid. Record their mappings as provisional.
+- Wire persistence_scope through the CLI, BatchConfig, OutputConfig and 05 batch execution module.
+- Complete the exact-match destination allowlist configuration.
+- Map the existing provisional risk bands, retention categories and candidate SHAP drivers to the corresponding contract columns for DEV_PROVISIONAL.
+- Verify membernumber and other mandatory technical mappings.
+- Ensure the scoring date change applies to DEV_PROVISIONAL without unintentionally changing existing BUSINESS_RELEASE date semantics.
+- Explicitly reject provisional evidence under BUSINESS_RELEASE.
+- Verify effective destination permissions before persisting actual member data.
+- Preserve all existing technical validations and approved release safeguards.
 
-Complete the remaining output DataFrame wiring and membernumber source verification, then implement the agreed DEV_PROVISIONAL changes.
+Provide the complete write-enabled Databricks execution cell targeting:
 
-Preserve the selected model threshold of 0.64, existing risk-band logic, all technical validations, data access safeguards and BUSINESS_RELEASE controls.
+mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput_provisional_dev
 
-Do not redesign existing components or request further confirmation for decisions already made.
+Also provide post-write validation SQL and the exact list of modified Python files.
 
-Provide the modified file names, complete Databricks execution cell and post-write validation SQL.
+Complete the implementation in this iteration. Do not pause for intermediate confirmations where decisions have already been made. Report only genuine unresolved blockers.
 
-Proceed with implementation now. Report only genuine unresolved technical or mandatory governance blockers.
+No model retraining, local dependency installation, unnecessary refactoring or repeated full-volume dry runs.
