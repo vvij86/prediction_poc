@@ -1,26 +1,15 @@
-Hi Sai, please find my updated progress and plan.
+Please note the following clarifications:
 
-✅ 24 Dec – Thu:
+1. Business approval: Formal business sign-off is deferred until stakeholders return next week. Our current milestone is internal DEV technical validation, not business release.
 
-- Model comparison, hyperparameter tuning and threshold optimisation completed.
+2. Destination access: I own the mer_wealth_dev.mer_wealth_mra_mlops schema and have successfully created, written and dropped synthetic persistence test tables under the notebook execution identity.
 
-✅ 25 Dec – Fri:
+3. Output mappings: Reuse the existing Power BI sample generation logic for provisional DEV mappings wherever technically valid. We will review and refine the business rules next week. Do not represent them as formally approved.
 
-- Model finalisation, evaluation and MLflow model registration completed.
-- Batch scoring and churn driver identification implemented.
+4. Schema reference: We have read access to mer_wealth_dev.mer_wealth_mra_mlops.member_retention_churn_model_output. We do not currently have USE SCHEMA permission on mer_wealth_normalized.
 
-🔄 28 Dec – Mon:
+Based on these clarifications, propose the minimum implementation changes to support authorized DEV-only provisional persistence separately from formal business release.
 
-- Databricks batch scoring job creation, smoke testing and full-volume dry run completed successfully.
-- Validated output insertion, same-month reruns, duplicate prevention and historical data preservation using synthetic data.
-- Actual output table persistence is in progress, subject to final mapping and approval checks.
+Preserve mandatory governance, access controls, technical validations and existing UAT/PROD approval requirements. Do not fabricate evidence. Keep provisional output isolated from business consumption.
 
-📅 29 Dec – Tue:
-
-- Complete output persistence and final data validation, subject to remaining approvals.
-- Automate monthly feature engineering, incorporate PII decryption to retrieve actual values, and integrate it with the existing batch scoring job.
-- Perform end-to-end workflow validation and address any integration issues.
-
-Development is taking slightly longer than planned due to additional validations required to ensure reliable output persistence and historical data preservation.
-
-
+Provide actionable code changes and execution steps for review instead of repeating the existing approval gate analysis.
