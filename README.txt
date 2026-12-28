@@ -1,4 +1,21 @@
-Task title:
-ML - Dev - Implement PII decryption for feature engineering and batch scoring
-Description:
-Implement and validate the approved PII decryption logic to retrieve actual values for the required feature fields. Ensure consistent usage across feature engineering and batch scoring and assess the impact on existing model results.
+SELECT
+    monthkey,
+    COUNT(*) AS row_count
+FROM mer_wealth_dev.mer_wealth_mra_mlops.member_retention_churn_model_output
+GROUP BY monthkey
+ORDER BY monthkey DESC
+LIMIT 12;
+
+
+
+
+
+SELECT
+    risk_band,
+    retention_category,
+    MIN(churn_probability) AS min_score,
+    MAX(churn_probability) AS max_score,
+    COUNT(*) AS row_count
+FROM mer_wealth_dev.mer_wealth_mra_mlops.member_retention_churn_model_output
+GROUP BY risk_band, retention_category
+ORDER BY risk_band, retention_category;
