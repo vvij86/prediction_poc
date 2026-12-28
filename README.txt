@@ -1,25 +1,18 @@
-Proceed with implementing Option A for authorized internal DEV technical validation.
+Proceed with Option 1 for DEV_PROVISIONAL, with the following clarifications:
 
-Confirmed provisional destination:
+- Do not automatically set all four unresolved fields to NULL.
+- Inspect the existing batch scoring output, selected model threshold configuration and candidate SHAP implementation. Reuse actual generated risk bands and churn drivers wherever technically valid, labelling their mappings as provisional.
+- Reuse existing retention category rules if available and technically valid.
+- Use NULL only for genuinely unavailable fields that are nullable under the output contract. Do not fabricate values.
+- Derive monthkey consistently from the requested scoring snapshot, not the current execution month.
+- Verify the membernumber source, historical lineage and key integrity before persistence.
+- Verify the intended meaning of ML Scoring Date and distinguish it from the feature snapshot date and audit execution timestamp.
+- Preserve all 15 output columns and existing technical safeguards.
+- Restrict DEV_PROVISIONAL persistence to the authorized, isolated mlchurnoutput_provisional_dev table.
+- Preserve BUSINESS_RELEASE approval requirements.
 
-mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput_provisional_dev
+Implement the minimum necessary changes now and provide the complete Databricks execution cell and post-write validation SQL.
 
-Requirements:
+If any mandatory key or technical mapping cannot be validated, report that specific blocker rather than inventing a value.
 
-- Implement DEV_PROVISIONAL as a separate persistence scope restricted to this exact DEV destination.
-- Retain BUSINESS_RELEASE as the default scope and preserve all existing mandatory release approval gates.
-- Inspect and reuse technically valid mappings from the existing Power BI sample generator.
-- Record verified reusable mappings as explicitly provisional DEV mappings, not as formally approved evidence. Keep provisional evidence separate from release approvals.
-- Do not fabricate values or attestations for unresolved technical mappings.
-- Preserve the existing 15-column output schema, including ML Scoring Date, and enable Delta column mapping.
-- Verify effective destination permissions, including inherited catalog and schema grants, before writing actual data. Ensure the provisional table is not accessible to unauthorized consumers.
-- Wire the new persistence scope through the existing batch execution configuration and arguments.
-- Preserve all previously validated MERGE, schema, duplicate prevention, pinned-version and historical preservation checks.
-- Ensure provisional evidence cannot satisfy BUSINESS_RELEASE approval gates.
-- Provide the complete Databricks execution cell and post-write validation SQL.
-
-Apply only the minimum required changes. Do not repeat completed full-volume dry runs or synthetic tests unnecessarily. Perform only lightweight checks specific to the new persistence scope.
-
-Do not install dependencies, retrain models or introduce unrelated refactoring.
-
-List the modified files and exact manual execution sequence.
+Do not repeat completed synthetic tests, retrain models, install dependencies or introduce additional frameworks.
