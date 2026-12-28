@@ -1,18 +1,13 @@
-Proceed with Option 1 for DEV_PROVISIONAL, with the following clarifications:
+Confirmed. For DEV_PROVISIONAL, set ML Scoring Date to the requested scoring snapshot date (2025-10-31), not the current execution date. Use audit_load_timestamp for the actual execution timestamp.
 
-- Do not automatically set all four unresolved fields to NULL.
-- Inspect the existing batch scoring output, selected model threshold configuration and candidate SHAP implementation. Reuse actual generated risk bands and churn drivers wherever technically valid, labelling their mappings as provisional.
-- Reuse existing retention category rules if available and technically valid.
-- Use NULL only for genuinely unavailable fields that are nullable under the output contract. Do not fabricate values.
-- Derive monthkey consistently from the requested scoring snapshot, not the current execution month.
-- Verify the membernumber source, historical lineage and key integrity before persistence.
-- Verify the intended meaning of ML Scoring Date and distinguish it from the feature snapshot date and audit execution timestamp.
-- Preserve all 15 output columns and existing technical safeguards.
-- Restrict DEV_PROVISIONAL persistence to the authorized, isolated mlchurnoutput_provisional_dev table.
-- Preserve BUSINESS_RELEASE approval requirements.
+Reuse the existing computed risk bands, retention categories and candidate SHAP churn drivers wherever technically valid. Record their mappings as provisional.
 
-Implement the minimum necessary changes now and provide the complete Databricks execution cell and post-write validation SQL.
+Complete the remaining output DataFrame wiring and membernumber source verification, then implement the agreed DEV_PROVISIONAL changes.
 
-If any mandatory key or technical mapping cannot be validated, report that specific blocker rather than inventing a value.
+Preserve the selected model threshold of 0.64, existing risk-band logic, all technical validations, data access safeguards and BUSINESS_RELEASE controls.
 
-Do not repeat completed synthetic tests, retrain models, install dependencies or introduce additional frameworks.
+Do not redesign existing components or request further confirmation for decisions already made.
+
+Provide the modified file names, complete Databricks execution cell and post-write validation SQL.
+
+Proceed with implementation now. Report only genuine unresolved technical or mandatory governance blockers.
