@@ -1,21 +1,27 @@
-The Databricks Cell 3 FULL_DRY_RUN scored all 842,259 records successfully with zero missing and extra keys, but failed after approximately 876 seconds.
+The actual FULL_WRITE + APPLY + DEV_PROVISIONAL execution successfully scored all 842,259 accounts and completed candidate SHAP processing in 572.527 seconds.
 
-Error:
+Results:
 
-ValueError: Table names must be fully qualified strings
+- Predicted churners: 68,346
+- Predicted non-churners: 773,913
+- Missing and extra scoring keys: 0
+- Snapshot: 2025-10-31
+- Feature Delta version: 31
 
-The exception originates from _parts(name: str) in the batch output module, line 120, specifically the isinstance(name, str) check.
+However, persistence failed with:
 
-Investigate all _parts() callers reached by the DRY_RUN and APPLY persistence paths. Identify which non-string table name is being passed and fix the root cause, including any missing destination or reference table configuration propagation.
+ValueError: Snapshot keys require accountID, monthkey and as_of_date
 
-Verify the relevant function signatures and configuration attributes across BatchConfig, OutputConfig, inspect_output and persist_output.
+Investigate the exact failing snapshot-key validation function and its caller. Trace the snapshot-key DataFrame through prepare_partial_output, final contract projection and persist_output.
 
-Preserve all existing target allowlists, evidence gates and BUSINESS_RELEASE safeguards. Do not suppress the exception or weaken table-name validation.
+Determine whether the original as_of_date was dropped or renamed, or whether accountID/monthkey mappings are missing.
 
-Perform lightweight configuration and function-call compatibility checks without executing scoring.
+Preserve the genuine source as_of_date in the internal snapshot-key validation DataFrame. Keep ML Scoring Date in the final persisted 15-column contract. Do not fabricate snapshot dates, remove snapshot-key checks, or add an unnecessary sixteenth destination column.
 
-Also provide a lightweight replacement for notebook Cell 3 that performs only runtime imports, dependency verification and module-path initialization, without executing another full dry run.
+Fix the root cause with minimal changes.
 
-I have already completed multiple full-volume dry runs. Do not ask me to repeat them.
+Before asking me to rerun 842,259 records again, provide a lightweight synthetic integration test that exercises the corrected snapshot validation and persistence path without full scoring.
 
-Provide the minimal fixes required before executing Cell 14 directly.
+Check for any other remaining schema, configuration or function-signature mismatches along the entire APPLY path.
+
+Do not retrain, regenerate features, repeat full dry runs, weaken evidence gates or modify BUSINESS_RELEASE safeguards. Also determine whether the completed scored output can be safely reused from the current session rather than recomputed.
