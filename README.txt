@@ -1,15 +1,17 @@
-I confirm that mlchurnoutput_provisional_dev is exclusively for our internal DEV development and testing purposes. The existing inherited read/write permissions are acceptable, similar to our existing member_retention_churn_model_output table.
+Cell 14 passed the provisional evidence checks but failed immediately during FULL_WRITE execution in Databricks with:
 
-Update destination_access evidence to reflect my confirmation. Table isolation from other authorized DEV teams is not required.
+AttributeError: 'BatchConfig' object has no attribute 'persist_mode'
 
-Retain all provisional limitations and existing BUSINESS_RELEASE safeguards. Present the remaining evidence statements for my final acceptance and prepare the owner_review block.
+Identify and fix the root cause in ml_mscs_mrt_config.py and 05_ml_mscs_mrt_batch_execution.py.
 
-Do not perform further preflight validations, table creation, model training or unrelated code changes.
+Check the consistency of persist_mode versus persistence_mode across the CLI parser, BatchConfig, main(), run() and OutputConfig.
 
-Provide only the final two executable Databricks cells:
+Ensure the --persistence-mode APPLY argument is correctly propagated end-to-end, with DRY_RUN remaining the safe default.
 
-Cell 14: FULL_WRITE + APPLY + DEV_PROVISIONAL, with candidate SHAP enabled, scoring date 2025-10-31 and feature Delta version 31, using the reviewed evidence.
+Check all newly introduced persistence configuration attributes for similar missing fields or naming inconsistencies in a single pass.
 
-Cell 15: Validate the persisted output, including row count, unique accounts, schema, churn probability, risk-band distribution, churn drivers, retention categories and FUM null counts.
+Preserve DEV_PROVISIONAL restrictions, evidence gates and BUSINESS_RELEASE safeguards.
 
-Expected output: 842,259 records and 15 columns.
+Perform lightweight static and existing compatible configuration tests only. Do not install dependencies, retrain models, regenerate features, recreate tables or repeat completed validations.
+
+Provide the minimal fix and confirm whether the existing Cell 14 can be rerun unchanged.
