@@ -1,11 +1,4 @@
-sys.argv = [
-    str(script_path),
-    "--execution-mode", execution_mode,
-    "--input-mode", input_mode,
-    "--scoring-date", scoring_date,
-    "--feature-delta-version", str(feature_delta_version),
-    "--smoke-limit", str(smoke_limit),
-    "--candidate-shap-enabled",
-    "--expected-booster-features", "546",
-    "--expected-slot-count", "546"
-]
+Task title:
+ML - Dev - Implement PII decryption for feature engineering and batch scoring
+Description:
+Implement and validate the approved PII decryption logic to retrieve actual values for the required feature fields. Ensure consistent usage across feature engineering and batch scoring and assess the impact on existing model results.
