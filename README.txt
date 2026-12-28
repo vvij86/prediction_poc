@@ -1,33 +1,69 @@
-# CELL 8 - IDENTIFY SCORING INPUT TABLE
 
-import importlib
+# CELL 9 - FEATURE INPUT POPULATION VALIDATION
 
-config = importlib.import_module("ml_mscs_mrt_config")
+from pyspark.sql import functions as F
 
-cfg = config.BatchConfig(
-    scoring_date="2025-10-31",
-    feature_delta_version=31,
-    input_mode="FEATURE_TABLE",
-    source_layer="BRONZE"
+FEATURE_TABLE = (
+    "mer_wealth_dev.mer_wealth_mra_mlops."
+    "member_retention_features_v2"
 )
 
-print("=== SCORING INPUT CONFIGURATION ===")
+FEATURE_VERSION = 31
+SCORING_DATE = "2025-10-31"
 
-for name in sorted(dir(cfg)):
-    if name.startswith("_"):
-        continue
+features = (
+    spark.read
+    .format("delta")
+    .option("versionAsOf", FEATURE_VERSION)
+    .table(FEATURE_TABLE)
+    .filter(
+        F.to_date(F.col("as_of_date")) ==
+        F.lit(SCORING_DATE).cast("date")
+    )
+)
 
+print("=== FEATURE POPULATION VALIDATION ===")
+print("Feature table:", FEATURE_TABLE)
+print("Delta version:", FEATURE_VERSION)
+print("Scoring date:", SCORING_DATE)
+print("Total columns:", len(features.columns))
+
+population = features.agg(
+    F.count("*").alias("total_records"),
+    F.countDistinct("account_id").alias("unique_accounts"),
+    F.count(
+        F.when(F.col("account_id").isNull(), 1)
+    ).alias("null_account_ids")
+).first().asDict()
+
+population["duplicate_account_rows"] = (
+    population["total_records"]
+    - population["null_account_ids"]
+    - population["unique_accounts"]
+)
+
+for key, value in population.items():
+    print(f"{key}: {value:,}")
+
+print("\n=== AVAILABLE MAPPING COLUMNS ===")
+
+for name in features.columns:
     if any(keyword in name.lower() for keyword in [
-        "feature_table",
-        "feature_delta",
-        "scoring_date",
-        "source_layer",
-        "input_mode",
-        "model_name",
-        "model_version",
-        "reference_table"
+        "member",
+        "fund_id",
+        "fund_join",
+        "fum",
+        "monthkey",
+        "account_id",
+        "as_of_date"
     ]):
-        value = getattr(cfg, name)
+        print(name)
 
-        if not callable(value):
-            print(f"{name}: {value}")
+population_passed = (
+    population["total_records"] > 0
+    and population["null_account_ids"] == 0
+    and population["duplicate_account_rows"] == 0
+)
+
+print("\nPopulation validation passed:", population_passed)
+print("Database writes: DISABLED")
