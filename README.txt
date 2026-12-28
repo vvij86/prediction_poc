@@ -1,12 +1,19 @@
-Do not provide another recap or repeat the full-volume dry run or synthetic MERGE tests.
+We are developing and testing in DEV, and I am the owner of the target schema.
 
-Inspect the existing source code and address the following:
+Prepare a narrowly scoped DEV-only persistence testing approach using the following dedicated synthetic test table:
 
-1. List the exact approval gates that prevent APPLY mode, including the expected evidence file format.
-2. Identify which output column mappings are already available and which genuinely require business clarification.
-3. Create a lightweight Databricks runtime test cell that invokes the actual persist_output() function against a separate synthetic DEV test table, preserving all existing approval controls.
-4. Verify whether FULL_WRITE supports end-to-end scoring and persistence.
+mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput_persistence_test
 
-Provide actionable results and the complete runtime test cell. If any approval or configuration prevents creating the test cell, explain exactly what is required.
+Requirements:
 
-Do not execute full-volume scoring, install dependencies, retrain models or write to the actual mlchurnoutput table.
+1. Propose an explicit allowlist entry for this exact DEV test table, subject to my review. Do not allow arbitrary destinations or relax UAT/PROD restrictions.
+2. Create a lightweight Databricks runtime test for the actual persist_output() function using synthetic data only.
+3. Preserve existing business approval gates for actual scoring outputs. Do not fabricate approval evidence.
+4. Use isolated test fixtures for testing approval-gate behaviour, including successful and rejected cases, without modifying actual approval records.
+5. Validate initial insertion, same-month updates, new-month insertion, historical preservation, duplicate prevention, schema compatibility and Delta MERGE metrics capture.
+6. Review existing feature engineering, Power BI sample output generation, business requirements and mapping documents to identify previously confirmed mappings and approvals. Do not request approvals again if valid evidence already exists.
+7. Separate technical validation requirements from genuine pending business decisions.
+8. Provide the complete Databricks runtime test cell and clearly list any proposed source code changes for review.
+9. Do not write to mlchurnoutput, repeat the full-volume dry run, retrain the model or install dependencies.
+
+Keep all changes minimal and compatible with the current Databricks runtime.
