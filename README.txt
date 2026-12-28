@@ -1,24 +1,26 @@
-The full-volume batch scoring dry run, all seven synthetic MERGE checks and the complete persist_output() DEV runtime validation have now passed.
+Hi Sai, please find my updated progress and plan.
 
-Our immediate objective is to persist actual three-month churn predictions into:
+✅ 24 Dec – Thu:
 
-mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput
+- Model comparison, hyperparameter tuning and threshold optimisation completed.
 
-Use our existing Power BI sample table as the schema and mapping reference:
+✅ 25 Dec – Fri:
 
-mer_wealth_dev.mer_wealth_mra_mlops.member_retention_churn_model_output
+- Model finalisation, evaluation and MLflow model registration completed.
+- Batch scoring and churn driver identification implemented.
 
-The sample table has 15 columns and delta.columnMapping.mode=name.
+🔄 28 Dec – Mon:
 
-Identify the shortest compliant path for actual DEV output persistence.
+- Databricks batch scoring job creation, smoke testing and full-volume dry run completed successfully.
+- Validated output insertion, same-month reruns, duplicate prevention and historical data preservation using synthetic data.
+- Actual output table persistence is in progress, subject to final mapping and approval checks.
 
-- Reuse existing Power BI sample generation mappings wherever technically valid.
-- Identify only genuinely outstanding business approvals and technical mapping requirements.
-- Verify whether actual persistence requires access to the normalized schema, since our notebook execution identity does not have USE SCHEMA permission there.
-- Prepare the FULL_WRITE and APPLY execution configuration, retaining existing mandatory approval controls.
-- Provide the final execution cell and post-write validation SQL.
-- Do not fabricate approval evidence or bypass governance controls.
-- Do not repeat completed synthetic tests, full dry runs or model training.
-- Do not introduce additional frameworks, files or unnecessary refactoring.
+📅 29 Dec – Tue:
 
-Focus exclusively on completing actual DEV output persistence.
+- Complete output persistence and final data validation, subject to remaining approvals.
+- Automate monthly feature engineering, incorporate PII decryption to retrieve actual values, and integrate it with the existing batch scoring job.
+- Perform end-to-end workflow validation and address any integration issues.
+
+Development is taking slightly longer than planned due to additional validations required to ensure reliable output persistence and historical data preservation.
+
+
