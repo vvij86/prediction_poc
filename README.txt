@@ -1,15 +1,12 @@
-We have already successfully completed the full-volume dry run and all seven synthetic MERGE runtime validation checks. Avoid repeating expensive executions unnecessarily.
+Do not provide another recap or repeat the full-volume dry run or synthetic MERGE tests.
 
-We are currently working in the DEV environment.
+Inspect the existing source code and address the following:
 
-Please focus on the remaining technical blockers:
+1. List the exact approval gates that prevent APPLY mode, including the expected evidence file format.
+2. Identify which output column mappings are already available and which genuinely require business clarification.
+3. Create a lightweight Databricks runtime test cell that invokes the actual persist_output() function against a separate synthetic DEV test table, preserving all existing approval controls.
+4. Verify whether FULL_WRITE supports end-to-end scoring and persistence.
 
-1. Inspect the business approval evidence requirements. Explain which approvals are required, why they are required, and the exact expected evidence file format.
-2. Identify the source columns and existing business logic for the five unverified output mappings. Reuse existing approved mappings wherever available. Do not introduce assumptions.
-3. Prepare lightweight Databricks runtime validation code for the actual persist_output() function using a separate synthetic DEV test table.
-4. Verify whether FULL_WRITE supports the complete scoring-to-persistence workflow or whether additional implementation is required.
-5. Preserve existing approval gates and production safeguards. Do not fabricate approval evidence.
-6. Do not write to the actual mlchurnoutput table.
-7. Avoid model retraining, full-volume scoring, unnecessary refactoring and local dependency installation.
+Provide actionable results and the complete runtime test cell. If any approval or configuration prevents creating the test cell, explain exactly what is required.
 
-Provide the exact Databricks cells required to resolve these technical blockers, and separately list any decisions genuinely requiring business approval.
+Do not execute full-volume scoring, install dependencies, retrain models or write to the actual mlchurnoutput table.
