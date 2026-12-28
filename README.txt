@@ -1,30 +1,15 @@
-All seven synthetic MERGE runtime validation checks have passed successfully. The full batch scoring dry run was also completed successfully earlier.
+We have already successfully completed the full-volume dry run and all seven synthetic MERGE runtime validation checks. Avoid repeating expensive executions unnecessarily.
 
-We are now ready to persist the actual batch scoring output.
+We are currently working in the DEV environment.
 
-Review the existing batch execution implementation and provide the updated Cell 3 for actual full-volume scoring and MERGE persistence.
+Please focus on the remaining technical blockers:
 
-Keep the existing configuration:
+1. Inspect the business approval evidence requirements. Explain which approvals are required, why they are required, and the exact expected evidence file format.
+2. Identify the source columns and existing business logic for the five unverified output mappings. Reuse existing approved mappings wherever available. Do not introduce assumptions.
+3. Prepare lightweight Databricks runtime validation code for the actual persist_output() function using a separate synthetic DEV test table.
+4. Verify whether FULL_WRITE supports the complete scoring-to-persistence workflow or whether additional implementation is required.
+5. Preserve existing approval gates and production safeguards. Do not fabricate approval evidence.
+6. Do not write to the actual mlchurnoutput table.
+7. Avoid model retraining, full-volume scoring, unnecessary refactoring and local dependency installation.
 
-- Input mode: FEATURE_TABLE
-- Scoring date: 2025-10-31
-- Feature Delta version: 31
-- Candidate SHAP enabled
-- Expected booster features: 546
-- Expected slot count: 546
-- Snapshot mode: MANUAL
-- Target table: mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput
-
-Requirements:
-
-- Verify the exact supported execution and persistence mode arguments from the existing code. Do not assume argument values.
-- Perform target table existence, schema and compatibility checks before writing.
-- Use MERGE persistence to prevent duplicates and preserve historical snapshots.
-- Ensure full-volume scoring without the smoke limit restricting the output.
-- Do not overwrite, truncate or drop the actual output table.
-- Do not modify the model or retrain it.
-- Update execution status messages to correctly indicate that database writes are enabled.
-- Provide the complete updated Cell 3 and a separate post-execution SQL validation cell covering record count, duplicate keys, scoring date, null probabilities, risk band distribution and model version.
-- Do not execute anything locally or install dependencies.
-
-I will manually review and execute the cells in Databricks.
+Provide the exact Databricks cells required to resolve these technical blockers, and separately list any decisions genuinely requiring business approval.
