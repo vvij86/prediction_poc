@@ -1,55 +1,72 @@
-# CELL 10 - MAPPING VALIDATION
 
-import importlib
-import inspect
+# CELL 11 - EXISTING SAMPLE MAPPING COMPARISON
+
 from pyspark.sql import functions as F
 
-required_cols = [
-    "account_id",
-    "member_id",
-    "fund_id",
-    "fund_join_date",
-    "current_account_fum_amount",
-    "as_of_date"
-]
-
-print("=== INPUT FIELD VALIDATION ===")
-
-display(
-    features.agg(*[
-        F.count(
-            F.when(F.col(c).isNull(), 1)
-        ).alias(f"{c}_nulls")
-        for c in required_cols
-    ])
+sample = (
+    spark.table(
+        "mer_wealth_dev.mer_wealth_mra_mlops."
+        "member_retention_churn_model_output"
+    )
+    .filter(F.col("monthkey") == 202510)
 )
 
-print("\n=== EXISTING OUTPUT MAPPING LOGIC ===")
+print("=== POWER BI SAMPLE COMPARISON ===")
 
-output_module = importlib.import_module(
-    "03_ml_mscs_mrt_batch_output"
-)
+sample_stats = sample.agg(
+    F.count("*").alias("sample_rows"),
+    F.countDistinct("accountID").alias("unique_accounts"),
+    F.count(
+        F.when(F.col("accountID").isNull(), 1)
+    ).alias("null_account_ids")
+).first().asDict()
 
-source = inspect.getsource(
-    output_module.prepare_partial_output
-).splitlines()
+print(sample_stats)
 
-keywords = [
-    "membernumber",
-    "member_id",
-    "monthkey",
-    "current_account_fum_amount"
-]
+if (
+    sample_stats["sample_rows"] > 0
+    and sample_stats["sample_rows"] == sample_stats["unique_accounts"]
+    and sample_stats["null_account_ids"] == 0
+):
+    comparison = features.alias("f").join(
+        sample.alias("s"),
+        F.col("f.account_id") == F.col("s.accountID"),
+        "full_outer"
+    )
 
-selected_lines = set()
+    display(
+        comparison.agg(
+            F.count(F.when(
+                F.col("f.account_id").isNotNull()
+                & F.col("s.accountID").isNotNull(), 1
+            )).alias("matched_accounts"),
 
-for i, line in enumerate(source):
-    if any(k in line.lower() for k in keywords):
-        selected_lines.update(
-            range(max(0, i-2), min(len(source), i+3))
+            F.count(F.when(
+                F.col("s.accountID").isNull(), 1
+            )).alias("missing_in_sample"),
+
+            F.count(F.when(
+                F.col("f.account_id").isNull(), 1
+            )).alias("missing_in_features"),
+
+            F.count(F.when(
+                F.col("f.account_id").isNotNull()
+                & F.col("s.accountID").isNotNull()
+                & ~F.col("f.member_id").eqNullSafe(
+                    F.col("s.membernumber")
+                ), 1
+            )).alias("membernumber_mismatches"),
+
+            F.count(F.when(
+                F.col("f.account_id").isNotNull()
+                & F.col("s.accountID").isNotNull()
+                & ~F.col("f.fund_id").eqNullSafe(
+                    F.col("s.fundID")
+                ), 1
+            )).alias("fundid_mismatches")
         )
+    )
+else:
+    print("Sample comparison unavailable for this snapshot.")
 
-for i in sorted(selected_lines):
-    print(f"{i+1}: {source[i]}")
-
-print("\nDatabase writes: DISABLED")
+print("Database writes: DISABLED")
