@@ -1,14 +1,17 @@
-FULL_DRY_RUN completed successfully for 842,259 accounts with SHAP drivers, 15-column candidate output, zero duplicate/missing/extra keys and 842,259 planned inserts.
+I own the DEV MLOps schema and have CREATE TABLE and write permissions.
 
-Prepare the next step for controlled DEV output persistence.
-- Review the existing persist_output and APPLY execution path.
-- Identify and resolve remaining technical integration gaps.
-- Verify the actual MERGE logic using accountID and monthkey.
-- Preserve historical months and prevent same-month duplicates.
-- Validate target schema, permissions, mandatory fields and pinned snapshot version.
-- Separate technical validation requirements from pending business approvals.
-- Identify which outstanding field mappings can be validated using existing source data.
-- Keep database writes disabled until the required authorization and validations are satisfied.
-- Provide the exact execution arguments and steps required for initial DEV persistence and rerun testing.
-- Do not retrain, modify the Power BI sample table, create additional source files or bypass existing safeguards.
-- Make minimal changes and report the modified files.
+Complete the remaining technical persistence implementation now, rather than adding another readiness report.
+- Connect run() to persist_output() for explicit APPLY mode, behind all existing validation and authorization gates.
+- Ensure SMOKE_TEST and FULL_DRY_RUN remain strictly read-only.
+- Verify the pinned Delta version at the persistence boundary.
+- Capture actual MERGE metrics from the corresponding committed Delta operation.
+- Preserve the MERGE key accountID + monthkey and previous monthly records.
+- Ensure failed validations explicitly block persistence.
+- Use the configured DEV destination mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput.
+- Separate technical source validation from business approvals. Do not fabricate approval evidence or bypass blockers.
+- Provide an isolated synthetic-data MERGE test approach if actual candidate persistence remains blocked.
+- Complete all possible development changes now without waiting for business approval.
+- Verify function definitions, signatures, callers and syntax across all six modules.
+- Provide exact job execution arguments, modified files and remaining blockers.
+
+Do not execute any database writes, retrain the model or modify the Power BI sample table.
