@@ -1,30 +1,3 @@
-Complete persistence integration gaps.
+Databricks FULL_DRY_RUN failed with AttributeError: module '02_ml_mscs_mrt_batch_scoring' has no attribute 'run_scoring'.
 
-Wire FULL_DRY_RUN into batch execution with
-persistence_mode=DRY_RUN and writes disabled.
-
-Generate independent expected eligible account/date
-keys from the same pinned feature snapshot before
-sampling. Validate full-population coverage using
-counts, null/duplicate checks and bidirectional
-anti-joins against scored and candidate output keys.
-
-Do not infer full population solely from execution mode.
-
-Verify the persistence feature_delta_version matches
-the version actually read by the scoring loader.
-
-Allow read-only insert/update planning for provisional
-candidate output, clearly labelled non-authorized.
-
-APPLY must require fully validated, approved output
-and all existing authorization gates.
-Capture actual MERGE operation counts when authorized
-APPLY is eventually executed.
-
-Never create or modify tables in DRY_RUN.
-Preserve snapshot selection, destination allowlist,
-legacy behaviour and reserved QA safeguards.
-
-Implement minimal changes. Do not execute writes.
-Verify function signatures and run syntax checks.
+Inspect 02_ml_mscs_mrt_batch_scoring.py and compare it with the previous working version. Check whether the recent expected_population_keys implementation removed, renamed or incorrectly nested run_scoring. Restore the original run_scoring function, signature, return contract and existing functionality. Preserve the new full-population validation, snapshot version pinning, SHAP logic and provisional MERGE planning. Verify all function definitions against their callers in batch execution. Perform module-level function existence checks and syntax checks across all six batch modules. Do not rely on py_compile alone. Make only the minimum required changes. Do not enable database writes, retrain the model or create new files. Report the root cause and exact files modified.
