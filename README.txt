@@ -1,20 +1,13 @@
-Yes, continue. Complete the remaining implementation now.
+Yes, proceed with the remaining changes.
 
-- Wire persistence_scope through the CLI, BatchConfig, OutputConfig and 05 batch execution module.
-- Complete the exact-match destination allowlist configuration.
-- Map the existing provisional risk bands, retention categories and candidate SHAP drivers to the corresponding contract columns for DEV_PROVISIONAL.
-- Verify membernumber and other mandatory technical mappings.
-- Ensure the scoring date change applies to DEV_PROVISIONAL without unintentionally changing existing BUSINESS_RELEASE date semantics.
-- Explicitly reject provisional evidence under BUSINESS_RELEASE.
-- Verify effective destination permissions before persisting actual member data.
-- Preserve all existing technical validations and approved release safeguards.
+1. Complete the mapping in prepare_partial_output so that provisional_risk_band and provisional_retention_category populate the corresponding contract columns under DEV_PROVISIONAL. Carry the generated SHAP drivers into the final output.
+2. Provide a lightweight read-only Databricks preflight cell to verify mandatory keys, membernumber, monthkey, output column mappings and effective destination permissions.
+3. I explicitly authorize these new preflight validations. My earlier instruction was only to avoid repeating already completed tests.
+4. Provide the complete write-enabled execution cell and post-write validation SQL for mlchurnoutput_provisional_dev.
+5. Ensure the execution cell cannot proceed if mandatory preflight checks fail.
 
-Provide the complete write-enabled Databricks execution cell targeting:
+Preserve all existing technical safeguards, data access restrictions and BUSINESS_RELEASE approval controls.
 
-mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput_provisional_dev
+Do not wait for another confirmation to prepare the cells. I will review and manually execute them in Databricks.
 
-Also provide post-write validation SQL and the exact list of modified Python files.
-
-Complete the implementation in this iteration. Do not pause for intermediate confirmations where decisions have already been made. Report only genuine unresolved blockers.
-
-No model retraining, local dependency installation, unnecessary refactoring or repeated full-volume dry runs.
+Complete the remaining implementation now without another design proposal.
