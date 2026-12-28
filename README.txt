@@ -1,11 +1,17 @@
-Fix persist_output_dev_test_cell.py to resolve DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES (SQLSTATE 42K05) for the column "ML Scoring Date".
+Cell 4 persist_output runtime test results:
 
-I have verified that our existing Power BI sample Delta table uses delta.columnMapping.mode = name.
+- All five rejection checks passed.
+- Initial insert: 3 inserted, 0 updated, status merged_and_validated, PASS.
+- Same-month rerun: 0 inserted, 3 updated, status merged_and_validated, PASS.
+- New-month scenario failed with RuntimeError: Post-merge verification failed; review committed table.
+- Both synthetic tables were successfully cleaned up.
 
-Enable the same column mapping property at creation time for both synthetic reference and persistence test tables, wherever required.
+Inspect the actual persist_output() post-MERGE verification logic. Check whether it incorrectly compares the total historical table row count against the incoming snapshot row count instead of validating the relevant snapshot.
 
-Preserve all 15 column names, data types, existing validations, approval gates and cleanup logic.
+Confirm the exact root cause before modifying anything. Apply only the minimum necessary correction. Preserve historical data, duplicate checks, schema checks and all approval safeguards.
 
-Modify only persist_output_dev_test_cell.py. Do not change any other files, install dependencies or run additional tests.
+Ensure failed validations report the actual and expected values.
 
-Confirm the exact lines modified. I will execute the corrected cell manually in Databricks.
+Do not introduce additional tests, files or unrelated refactoring. Do not run full-volume scoring or install dependencies.
+
+Provide the exact modified file names so I can sync them and rerun Cell 4.
