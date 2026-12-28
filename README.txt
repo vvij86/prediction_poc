@@ -1,34 +1,30 @@
-Implement Delta output persistence in the existing
-batch output and execution modules.
+Complete persistence integration gaps.
 
-Use the configured destination and exact reference
-15-column schema.
+Wire FULL_DRY_RUN into batch execution with
+persistence_mode=DRY_RUN and writes disabled.
 
-MERGE matching key: accountID + monthkey.
+Generate independent expected eligible account/date
+keys from the same pinned feature snapshot before
+sampling. Validate full-population coverage using
+counts, null/duplicate checks and bidirectional
+anti-joins against scored and candidate output keys.
 
-Matched records: update.
-Unmatched source records: insert.
-Preserve all other historical snapshot months.
+Do not infer full population solely from execution mode.
 
-Validate:
-- Full eligible population only; never persist smoke samples.
-- Exact output schema and mandatory fields.
-- Unique non-null source and target keys.
-- Expected snapshot month and pinned feature version.
-- Existing target records missing from the incoming
-  same-month population must block the write.
+Verify the persistence feature_delta_version matches
+the version actually read by the scoring loader.
 
-Support controlled initial Delta table creation when absent.
-Never use append-only or full-table overwrite.
+Allow read-only insert/update planning for provisional
+candidate output, clearly labelled non-authorized.
 
-Retain explicit destination, data provenance, approval
-and persistence authorization gates.
-Never persist unverified candidate output.
+APPLY must require fully validated, approved output
+and all existing authorization gates.
+Capture actual MERGE operation counts when authorized
+APPLY is eventually executed.
 
-Keep a full-population dry-run mode with writes disabled.
-Report merge validation results and insert/update counts
-when persistence is eventually executed.
+Never create or modify tables in DRY_RUN.
+Preserve snapshot selection, destination allowlist,
+legacy behaviour and reserved QA safeguards.
 
-Preserve legacy scoring and MANUAL/AUTO snapshot logic.
-No new files. Do not execute any database writes now.
-Run syntax checks and verify function signatures.
+Implement minimal changes. Do not execute writes.
+Verify function signatures and run syntax checks.
