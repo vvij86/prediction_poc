@@ -1,27 +1,19 @@
-Implement AUTO and MANUAL snapshot selection in
-the existing BatchConfig and batch execution CLI.
+Remove row-count-based Delta version resolution.
 
-AUTO:
-Calculate previous calendar month-end using a
-configurable business timezone.
-Validate the exact feature snapshot is ready.
-Resolve and record its verified Delta version.
-Fail clearly if readiness or version cannot be
-established. Never silently use an older snapshot.
+AUTO mode must use a trusted published snapshot
+readiness/version record, or an explicitly approved
+version-selection policy.
 
-MANUAL:
-Accept explicit scoring_date and feature_delta_version
-for historical scoring, reproducibility and reruns.
+Pin the resolved Delta version before reading data
+and validate the exact requested snapshot.
 
-Preserve backward compatibility with current DEV:
-scoring_date=2025-10-31, feature_delta_version=31.
+If reliable readiness/version evidence is unavailable,
+fail clearly and require MANUAL mode.
 
-Support job parameters for snapshot mode and dates.
-Derive monthkey from the resolved snapshot date.
+Never infer version from matching row counts.
+Preserve existing MANUAL behaviour, Spark cache
+cleanup, allowlist and all write blockers.
 
-Test month-end, year-boundary and leap-year handling.
-
-Preserve model, SHAP, output assembly, destination
-allowlist and persistence blockers.
-No new files or database writes.
+Keep business timezone configurable.
+Minimal changes only. No database writes.
 Run syntax checks.
