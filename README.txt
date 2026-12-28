@@ -1,30 +1,24 @@
-The latest Cell 4 execution after restarting Python confirms:
+The full-volume batch scoring dry run, all seven synthetic MERGE checks and the complete persist_output() DEV runtime validation have now passed.
 
-input_month_rows_mismatch=False
-actual_input_month_rows=2
-expected_candidate_rows=2
+Our immediate objective is to persist actual three-month churn predictions into:
 
-untouched_history_mismatch=True
-actual_untouched_rows=3
-expected_untouched_rows=3
+mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput
 
-All five rejection checks, initial insertion and same-month update passed.
+Use our existing Power BI sample table as the schema and mapping reference:
 
-The new-month records match exactly, and historical row counts match, but historical row content comparison fails.
+mer_wealth_dev.mer_wealth_mra_mlops.member_retention_churn_model_output
 
-Inspect 03_ml_mscs_mrt_batch_output.py, specifically persist_output() and _different_rows().
+The sample table has 15 columns and delta.columnMapping.mode=name.
 
-Check:
+Identify the shortest compliant path for actual DEV output persistence.
 
-- Whether the pre-MERGE historical DataFrame is correctly pinned to the prior Delta version.
-- Whether both comparison DataFrames use identical column ordering and data types.
-- Whether audit timestamp columns or lazy DataFrame evaluation cause the mismatch.
-- Whether MERGE unexpectedly modifies historical values.
+- Reuse existing Power BI sample generation mappings wherever technically valid.
+- Identify only genuinely outstanding business approvals and technical mapping requirements.
+- Verify whether actual persistence requires access to the normalized schema, since our notebook execution identity does not have USE SCHEMA permission there.
+- Prepare the FULL_WRITE and APPLY execution configuration, retaining existing mandatory approval controls.
+- Provide the final execution cell and post-write validation SQL.
+- Do not fabricate approval evidence or bypass governance controls.
+- Do not repeat completed synthetic tests, full dry runs or model training.
+- Do not introduce additional frameworks, files or unnecessary refactoring.
 
-Identify the root cause and apply the minimum necessary correction only if confirmed. Otherwise, add targeted diagnostics to identify differing columns and values using synthetic test data only.
-
-Do not exclude audit columns, weaken historical preservation checks, bypass assertions or modify approval gates.
-
-Do not create additional files, install dependencies, repeat full-volume scoring or perform unrelated refactoring.
-
-Provide the exact modified file names for Databricks synchronization.
+Focus exclusively on completing actual DEV output persistence.
