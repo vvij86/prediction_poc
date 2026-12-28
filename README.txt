@@ -1,3 +1,14 @@
-Databricks FULL_DRY_RUN failed with AttributeError: module '02_ml_mscs_mrt_batch_scoring' has no attribute 'run_scoring'.
+FULL_DRY_RUN completed successfully for 842,259 accounts with SHAP drivers, 15-column candidate output, zero duplicate/missing/extra keys and 842,259 planned inserts.
 
-Inspect 02_ml_mscs_mrt_batch_scoring.py and compare it with the previous working version. Check whether the recent expected_population_keys implementation removed, renamed or incorrectly nested run_scoring. Restore the original run_scoring function, signature, return contract and existing functionality. Preserve the new full-population validation, snapshot version pinning, SHAP logic and provisional MERGE planning. Verify all function definitions against their callers in batch execution. Perform module-level function existence checks and syntax checks across all six batch modules. Do not rely on py_compile alone. Make only the minimum required changes. Do not enable database writes, retrain the model or create new files. Report the root cause and exact files modified.
+Prepare the next step for controlled DEV output persistence.
+- Review the existing persist_output and APPLY execution path.
+- Identify and resolve remaining technical integration gaps.
+- Verify the actual MERGE logic using accountID and monthkey.
+- Preserve historical months and prevent same-month duplicates.
+- Validate target schema, permissions, mandatory fields and pinned snapshot version.
+- Separate technical validation requirements from pending business approvals.
+- Identify which outstanding field mappings can be validated using existing source data.
+- Keep database writes disabled until the required authorization and validations are satisfied.
+- Provide the exact execution arguments and steps required for initial DEV persistence and rerun testing.
+- Do not retrain, modify the Power BI sample table, create additional source files or bypass existing safeguards.
+- Make minimal changes and report the modified files.
