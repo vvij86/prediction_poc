@@ -1,17 +1,23 @@
 
-# CELL 7 - DEV PROVISIONAL EXECUTION CONFIGURATION
-# Configuration preview only - does not execute scoring
+# CELL 7 - BATCH DEPENDENCY PREFLIGHT
 
-execution_mode = "FULL_WRITE"
-input_mode = "FEATURE_TABLE"
-scoring_date = "2025-10-31"
-feature_delta_version = 31
+import importlib
+import time
 
-ARGS = [
-    "--execution-mode", execution_mode,
-    "--input-mode", input_mode,
-    "--scoring-date", scoring_date,
-    "--feature-delta-version", str(feature_delta_version),
+execution = importlib.import_module(
+    "05_ml_mscs_mrt_batch_execution"
+)
+
+print("Execution module:", execution.__file__)
+
+PREFLIGHT_ARGS = [
+    "--execution-mode", "FULL_DRY_RUN",
+    "--input-mode", "FEATURE_TABLE",
+    "--source-layer", "BRONZE",
+
+    "--scoring-date", "2025-10-31",
+    "--feature-delta-version", "31",
+    "--snapshot-mode", "MANUAL",
 
     "--candidate-shap-enabled",
     "--expected-booster-features", "546",
@@ -21,16 +27,21 @@ ARGS = [
     "--output-schema", "mer_wealth_mra_mlops",
     "--output-table", "mlchurnoutput_provisional_dev",
 
-    "--snapshot-mode", "MANUAL",
-    "--persistence-mode", "APPLY",
+    "--persistence-mode", "DRY_RUN",
     "--persistence-scope", "DEV_PROVISIONAL",
-    "--write-enabled"
+
+    "--preflight"
 ]
 
-print("=== FULL WRITE CONFIGURATION ===")
+print("=== STARTING READ-ONLY PREFLIGHT ===")
+print("Database writes: DISABLED")
+print("Model scoring: DISABLED")
 
-for arg in ARGS:
-    print(arg)
+start = time.perf_counter()
 
-print("\nConfiguration prepared.")
-print("Execution not started.")
+execution.main(PREFLIGHT_ARGS)
+
+elapsed = time.perf_counter() - start
+
+print("\n=== PREFLIGHT COMPLETED ===")
+print(f"Elapsed time: {elapsed:.2f} seconds")
