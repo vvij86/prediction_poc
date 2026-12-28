@@ -1,19 +1,34 @@
-Remove row-count-based Delta version resolution.
+Implement Delta output persistence in the existing
+batch output and execution modules.
 
-AUTO mode must use a trusted published snapshot
-readiness/version record, or an explicitly approved
-version-selection policy.
+Use the configured destination and exact reference
+15-column schema.
 
-Pin the resolved Delta version before reading data
-and validate the exact requested snapshot.
+MERGE matching key: accountID + monthkey.
 
-If reliable readiness/version evidence is unavailable,
-fail clearly and require MANUAL mode.
+Matched records: update.
+Unmatched source records: insert.
+Preserve all other historical snapshot months.
 
-Never infer version from matching row counts.
-Preserve existing MANUAL behaviour, Spark cache
-cleanup, allowlist and all write blockers.
+Validate:
+- Full eligible population only; never persist smoke samples.
+- Exact output schema and mandatory fields.
+- Unique non-null source and target keys.
+- Expected snapshot month and pinned feature version.
+- Existing target records missing from the incoming
+  same-month population must block the write.
 
-Keep business timezone configurable.
-Minimal changes only. No database writes.
-Run syntax checks.
+Support controlled initial Delta table creation when absent.
+Never use append-only or full-table overwrite.
+
+Retain explicit destination, data provenance, approval
+and persistence authorization gates.
+Never persist unverified candidate output.
+
+Keep a full-population dry-run mode with writes disabled.
+Report merge validation results and insert/update counts
+when persistence is eventually executed.
+
+Preserve legacy scoring and MANUAL/AUTO snapshot logic.
+No new files. Do not execute any database writes now.
+Run syntax checks and verify function signatures.
