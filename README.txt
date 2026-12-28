@@ -1,27 +1,7 @@
-The actual FULL_WRITE + APPLY + DEV_PROVISIONAL execution successfully scored all 842,259 accounts and completed candidate SHAP processing in 572.527 seconds.
+The proposed synthetic test manually reconstructs the snapshot keys instead of calling the actual modified expected_population_keys() function.
 
-Results:
+Update the lightweight test to exercise the real modified function and pass its result to the actual snapshot-key validator. Check that all existing callers remain compatible with the changed column names.
 
-- Predicted churners: 68,346
-- Predicted non-churners: 773,913
-- Missing and extra scoring keys: 0
-- Snapshot: 2025-10-31
-- Feature Delta version: 31
+Where possible, exercise the remaining persist_output path against synthetic data and an authorized disposable test destination using the existing test harness. Do not touch the actual output table, weaken the gates, or perform model scoring.
 
-However, persistence failed with:
-
-ValueError: Snapshot keys require accountID, monthkey and as_of_date
-
-Investigate the exact failing snapshot-key validation function and its caller. Trace the snapshot-key DataFrame through prepare_partial_output, final contract projection and persist_output.
-
-Determine whether the original as_of_date was dropped or renamed, or whether accountID/monthkey mappings are missing.
-
-Preserve the genuine source as_of_date in the internal snapshot-key validation DataFrame. Keep ML Scoring Date in the final persisted 15-column contract. Do not fabricate snapshot dates, remove snapshot-key checks, or add an unnecessary sixteenth destination column.
-
-Fix the root cause with minimal changes.
-
-Before asking me to rerun 842,259 records again, provide a lightweight synthetic integration test that exercises the corrected snapshot validation and persistence path without full scoring.
-
-Check for any other remaining schema, configuration or function-signature mismatches along the entire APPLY path.
-
-Do not retrain, regenerate features, repeat full dry runs, weaken evidence gates or modify BUSINESS_RELEASE safeguards. Also determine whether the completed scored output can be safely reused from the current session rather than recomputed.
+Provide one copy-paste Databricks test cell only. No unrelated changes.
