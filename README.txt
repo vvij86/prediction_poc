@@ -1,47 +1,33 @@
-
-# CELL 7 - BATCH DEPENDENCY PREFLIGHT
+# CELL 8 - IDENTIFY SCORING INPUT TABLE
 
 import importlib
-import time
 
-execution = importlib.import_module(
-    "05_ml_mscs_mrt_batch_execution"
+config = importlib.import_module("ml_mscs_mrt_config")
+
+cfg = config.BatchConfig(
+    scoring_date="2025-10-31",
+    feature_delta_version=31,
+    input_mode="FEATURE_TABLE",
+    source_layer="BRONZE"
 )
 
-print("Execution module:", execution.__file__)
+print("=== SCORING INPUT CONFIGURATION ===")
 
-PREFLIGHT_ARGS = [
-    "--execution-mode", "FULL_DRY_RUN",
-    "--input-mode", "FEATURE_TABLE",
-    "--source-layer", "BRONZE",
+for name in sorted(dir(cfg)):
+    if name.startswith("_"):
+        continue
 
-    "--scoring-date", "2025-10-31",
-    "--feature-delta-version", "31",
-    "--snapshot-mode", "MANUAL",
+    if any(keyword in name.lower() for keyword in [
+        "feature_table",
+        "feature_delta",
+        "scoring_date",
+        "source_layer",
+        "input_mode",
+        "model_name",
+        "model_version",
+        "reference_table"
+    ]):
+        value = getattr(cfg, name)
 
-    "--candidate-shap-enabled",
-    "--expected-booster-features", "546",
-    "--expected-slot-count", "546",
-
-    "--output-catalog", "mer_wealth_dev",
-    "--output-schema", "mer_wealth_mra_mlops",
-    "--output-table", "mlchurnoutput_provisional_dev",
-
-    "--persistence-mode", "DRY_RUN",
-    "--persistence-scope", "DEV_PROVISIONAL",
-
-    "--preflight"
-]
-
-print("=== STARTING READ-ONLY PREFLIGHT ===")
-print("Database writes: DISABLED")
-print("Model scoring: DISABLED")
-
-start = time.perf_counter()
-
-execution.main(PREFLIGHT_ARGS)
-
-elapsed = time.perf_counter() - start
-
-print("\n=== PREFLIGHT COMPLETED ===")
-print(f"Elapsed time: {elapsed:.2f} seconds")
+        if not callable(value):
+            print(f"{name}: {value}")
