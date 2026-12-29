@@ -1,13 +1,11 @@
-Now that Cell 3 contains dependency verification and reusable configuration variables, provide a single clean batch execution cell for the final Databricks job notebook.
-- Reuse the Cell 3 configuration variables without duplicating hardcoded values.
-- Support SMOKE_TEST, FULL_DRY_RUN, FULL_WRITE and RERUN_VALIDATION.
-- Support AUTO and MANUAL snapshot modes.
-- Support Databricks job parameters for environment, snapshot mode, scoring date, feature Delta version, execution mode and output catalog/schema/table.
-- Keep writes disabled by default.
-- Preserve DEV_PROVISIONAL and BUSINESS_RELEASE authorization safeguards.
-- Preserve the existing SHAP, model selection, MERGE and validation logic.
-- Ensure the batch modules are imported from the correct deployment directory.
-- Execute the scoring pipeline only once per job run.
-- Identify temporary validation and table creation cells that should be excluded from the scheduled job notebook.
+Review the newly generated Cell 3 and Cell 4 together.
+- Make snapshot_registry_table a configurable job parameter, with no fabricated default table.
+- In MANUAL mode, pass the explicit scoring date and Delta version.
+- In AUTO mode, let the existing snapshot resolver determine the previous month-end date and published Delta version. Do not pass hardcoded historical values.
+- Fail clearly if AUTO mode has no configured snapshot registry.
+- Support a configurable smoke_limit defaulting to 1000.
+- Confirm that removing Cell 15 does not remove mandatory provisional owner-review, evidence or persistence safeguards.
+- Keep the default execution read-only, with writes disabled.
+- Provide the corrected final Cell 4 code and any additional Cell 3 variables required.
 
-Provide the complete execution cell. Do not modify existing Python modules, retrain the model or execute database writes.
+Do not modify the existing model, execute scoring or perform database writes.
