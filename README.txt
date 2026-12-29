@@ -1,12 +1,4 @@
-from mlflow.tracking import MlflowClient
+Hi Sai, please find the MLflow experiment links below.
 
-client = MlflowClient()
-
-run = client.get_run("1f2d5675c7ed478ca55cbdb5eff4f790")
-exp = client.get_experiment(run.info.experiment_id)
-
-print("Experiment Name:", exp.name)
-print("Experiment ID:", exp.experiment_id)
-print("Run Name:", run.data.tags.get("mlflow.runName"))
-print("Run ID:", run.info.run_id)
-print("Metrics:", run.data.metrics)
+- All model training, evaluation and hyperparameter tuning runs (1M, 2M and 3M): [3rd link]
+- Selected XGBoost 3M DEV/QA candidate currently used for batch scoring: [1st link]
