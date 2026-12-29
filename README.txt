@@ -1,50 +1,12 @@
-DEV batch scoring and full-volume persistence have completed for snapshot 2025-10-31 using feature Delta version 31.
+Proceed with preparing the same-month DEV RERUN_VALIDATION.
 
-Actual persisted destination:
-mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput_provisional_dev
-
-SQL validation confirmed:
-- Total records: 842259
-- Unique accounts: 842259
-- Duplicate records: 0
-- Monthkey: 202510
-
-However, the execution failed with:
-RuntimeError: Destination changed during post-merge verification.
-
-Delta transaction history confirms:
-- Version 0: CREATE TABLE
-- Version 1: MERGE
-- Version 2: Automatic OPTIMIZE, 13 seconds after MERGE.
-
-Investigate and fix the following issues:
-
-1. Destination table consistency
-- Investigate why a different table name appeared in the execution error.
-- Ensure table creation, MERGE, DESCRIBE HISTORY, pre/post-MERGE validation, audit logging and exception messages consistently use the resolved runtime destination.
-- Check for hardcoded table names and incorrect fallback to the default destination.
-- Preserve configurable destination parameters and the existing allowlist.
-
-2. Post-MERGE verification
-- Identify the exact MERGE commit associated with the current execution and capture its actual operation metrics.
-- Investigate the destination version mismatch caused by subsequent automatic OPTIMIZE.
-- Safely accommodate subsequent OPTIMIZE operations only after verifying that logical data remains unchanged through version-pinned comparisons.
-- Continue detecting and blocking genuine concurrent data modifications.
-- Do not simply remove the version check or disable automatic optimization.
-
-3. Persistence and rerun safeguards
-- Preserve MERGE using accountID + monthkey.
-- Preserve historical monthly records.
-- Ensure same-month reruns update existing records without creating duplicates.
-- Retain schema, mandatory field, population coverage, pinned feature version and authorization validations.
-- Preserve the separation between provisional DEV output and business-approved final output.
-
-4. Validation and code quality
-- Make only necessary changes to existing files.
-- Verify module-level function definitions, signatures, return contracts, imports and all callers across the batch modules.
-- Run syntax and static compatibility checks.
-- Report the root cause, exact modified files, runtime limitations and complete execution arguments for same-month RERUN_VALIDATION.
-
-Do not drop, truncate, recreate or modify the existing provisional output table. Do not modify the Power BI sample table, retrain the model, create unnecessary files, fabricate approval evidence or execute any database writes.
-
-Follow the existing repository instructions.
+- Update Cell 14's pre-write empty-table check to be execution-mode-aware.
+- For FULL_WRITE, preserve the existing initial-load safeguards.
+- For RERUN_VALIDATION, require the existing provisional DEV table and validate its expected snapshot population, unique keys and schema before allowing MERGE.
+- Preserve the same destination, snapshot date, feature Delta version, model and existing authorization evidence.
+- Ensure the actual MERGE commit is identified reliably even if automatic OPTIMIZE occurs immediately after MERGE, before the destination version is captured.
+- Verify logical data equality between the MERGE version and subsequent maintenance-only versions using pinned reads.
+- Fail safely if transaction history is incomplete or genuine concurrent data changes are detected.
+- Preserve all business release and persistence safeguards.
+- Provide the complete updated Cell 14 code and exact modified files.
+- Do not execute the cell, perform database writes, recreate the table or retrain the model.
