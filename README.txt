@@ -1,7 +1,3 @@
-06_ml_mscs_mrt_batch_scoring_job
-
-
-
 Review the existing MRT batch pipeline Python modules, repository instructions and 06_ml_mscs_mrt_batch_job_execution notebook.
 
 Create a fresh, clean Databricks batch scoring job notebook named 06_ml_mscs_mrt_batch_scoring_job, containing only five cells.
