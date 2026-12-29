@@ -1,49 +1,62 @@
-Based on your latest source code review, proceed with
-the following minimal changes only.
+Title: Databricks ML Cluster Setup and Access – EU UAT Environment
 
-1. Verify the actual PERMITTED_OUTPUT_DESTINATIONS entries
-   in ml_mscs_mrt_config.py and
-   03_ml_mscs_mrt_batch_output.py.
+Project Details:
 
-   Confirm that the following destination is permitted
-   exclusively under the DEV_PROVISIONAL scope:
+- Project Name: Member Retention Analytics
+- App Short Key: MSECDP
+- Plan Item Code: 101588
+- Environment: UAT
+- Workspace Name: Mercer Wealth Europe Test
+- Workspace ID: 4478148137224694
 
-   mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput_provisional_dev
+Description:
 
-   If already correctly configured, do not modify it.
-   If missing, correct only the scoped provisional
-   destination validation without weakening the allowlist.
+As part of the Member Retention Analytics project, we require a dedicated Machine Learning (ML) cluster in the EU UAT Databricks workspace, similar to the existing ML cluster available in the DEV environment.
 
-2. Reuse the existing independent population coverage
-   validation currently executed under FULL_DRY_RUN
-   in the FULL_WRITE and RERUN_VALIDATION execution
-   paths before any database write.
+Currently, no all-purpose compute cluster is visible in the UAT workspace.
 
-   Do not duplicate the validation implementation.
-   Abort before persistence if population validation fails.
+The ML cluster is required to execute our existing ML notebooks, process input data, generate churn predictions, validate the prediction results and support the QA team during UAT testing.
 
-3. Preserve FULL_WRITE MERGE behaviour:
-   - Existing accountID + monthkey: UPDATE
-   - New accountID + monthkey: INSERT
-   - Other historical months: unchanged
-   - No duplicate keys
-   - No destructive overwrite or deletion
+Required ML Cluster Configuration:
 
-4. Preserve the existing automatic OPTIMIZE handling,
-   pinned Delta version validation, schema checks,
-   model-version checks, owner-review evidence checks,
-   authorization gates and BUSINESS_RELEASE restrictions.
+Please configure the cluster with settings equivalent to the existing DEV ML cluster.
 
-5. Verify that the new notebook
-   06_ml_mscs_mrt_batch_scoring_job requires no changes
-   to support the FULL_WRITE execution mode.
+Configuration| Required Setting
+Compute Type| All-purpose Compute
+Machine Learning| Enabled
+Databricks Runtime| 18 LTS ML
+Scala Version| 2.13
+Spark Version| 4.1.0
+Worker Type| r5.xlarge
+Worker Memory| 32 GB per worker
+Worker Cores| 4 per worker
+Driver Type| m5d.xlarge
+Driver Memory| 16 GB
+Driver Cores| 4
+Autoscaling| Enabled
+Minimum Workers| 1
+Maximum Workers| 2
+Auto Termination| 30 minutes
+Access Mode| Dedicated
+Access Group| Appropriate UAT ML/Data Science group
+Compute Policy| UAT equivalent of mer_wealth_MSECDP_policy
 
-6. Run static checks and relevant non-writing tests.
-   Report the exact modified files and changes.
+Existing DEV ML Cluster – Reference Details:
 
-Do not modify the notebook cells.
-Do not change the model or retrain.
-Do not execute full scoring.
-Do not write to any database table.
-Do not create, truncate or drop any table.
-Do not perform unrelated refactoring.
+- Environment: DEV
+- Workspace: UK Databricks
+- Workspace ID: 3997133087712069
+- Cluster Name: mer_wealth_dev_mra_ml_shared_cluster
+- Compute Policy: mer_wealth_MSECDP_policy
+- Access Group: mer_wealth_mscs_ds_dev
+
+Requirements:
+
+1. Create an ML cluster in the EU UAT workspace with the same configuration as the existing DEV ML cluster.
+2. Provide the necessary cluster access and execution permissions to the ML development team.
+3. Ensure the required ML libraries and dependencies are available, similar to the DEV environment.
+4. Configure the appropriate UAT-specific access groups, security policies and resource tags.
+
+This setup is required to proceed with ML notebook execution, batch scoring, prediction validation and QA testing in the UAT environment.
+
+Please find the attached DEV ML cluster configuration screenshots for reference.
