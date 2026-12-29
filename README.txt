@@ -1,13 +1,20 @@
-Full-volume DEV batch scoring and provisional persistence succeeded. All visible data quality checks passed for 842,259 records for monthkey 202510.
+We are cleaning up the notebook "06_ml_mscs_mrt_batch_job_execution" to make it job-ready.
 
-Source table:
-mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput_provisional_dev
+Keep existing Cells 1 and 2 unchanged.
 
-Intended final table:
-mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput
+Review the current Cell 3 and provide its complete replacement code.
 
-Review the existing persistence safeguards and verify the 3-month candidate model version, source population reconciliation and final output schema.
+Cell 3 should contain only:
 
-Provide the next safe execution and validation cell to publish the existing predictions without rerunning model scoring, bypassing approval gates or overwriting existing data.
+- Required Python imports.
+- Runtime dependency and version verification.
+- Batch execution module and script path validation.
+- Necessary prerequisite checks and reusable setup variables required by the successful write-enabled execution.
 
-Keep changes minimal. Do not rename files, refactor code or modify job configurations now.
+Remove the old smoke test arguments, dry run execution, sys.argv manipulation and runpy execution.
+
+Preserve compatibility with the current Databricks runtime. Do not install additional libraries, modify source files, edit the notebook directly or execute model scoring.
+
+Ensure Cell 3 can run immediately after Cells 1 and 2 in a fresh Python session.
+
+Return only the complete updated Cell 3 code, ready to copy and paste. Do not provide Cell 4 or Cell 5 yet.
