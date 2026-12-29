@@ -1,59 +1,49 @@
-Review the existing batch scoring implementation, specifically:
+Based on your latest source code review, proceed with
+the following minimal changes only.
 
-1. ml_mscs_mrt_config.py
-2. 03_ml_mscs_mrt_batch_output.py
-3. 04_ml_mscs_mrt_batch_validation.py
-4. 05_ml_mscs_mrt_batch_execution.py
+1. Verify the actual PERMITTED_OUTPUT_DESTINATIONS entries
+   in ml_mscs_mrt_config.py and
+   03_ml_mscs_mrt_batch_output.py.
 
-We have created a new Databricks notebook:
-06_ml_mscs_mrt_batch_scoring_job
+   Confirm that the following destination is permitted
+   exclusively under the DEV_PROVISIONAL scope:
 
-The notebook smoke test completed successfully.
+   mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput_provisional_dev
 
-The existing DEV provisional destination is:
-mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput_provisional_dev
+   If already correctly configured, do not modify it.
+   If missing, correct only the scoped provisional
+   destination validation without weakening the allowlist.
 
-It already contains 842,259 unique account records for
-monthkey 202510, with zero duplicates.
+2. Reuse the existing independent population coverage
+   validation currently executed under FULL_DRY_RUN
+   in the FULL_WRITE and RERUN_VALIDATION execution
+   paths before any database write.
 
-I now want to test actual database updates through a
-Databricks scheduled job using the same scoring snapshot
-(2025-10-31) and pinned feature Delta version 31.
+   Do not duplicate the validation implementation.
+   Abort before persistence if population validation fails.
 
-Please verify:
+3. Preserve FULL_WRITE MERGE behaviour:
+   - Existing accountID + monthkey: UPDATE
+   - New accountID + monthkey: INSERT
+   - Other historical months: unchanged
+   - No duplicate keys
+   - No destructive overwrite or deletion
 
-1. Is RERUN_VALIDATION genuinely supported by the CLI parser,
-   BatchConfig, execution flow and persistence logic?
+4. Preserve the existing automatic OPTIMIZE handling,
+   pinned Delta version validation, schema checks,
+   model-version checks, owner-review evidence checks,
+   authorization gates and BUSINESS_RELEASE restrictions.
 
-2. If not, can FULL_WRITE + APPLY + write_enabled=true
-   safely perform a same-month MERGE against the existing
-   non-empty destination table?
+5. Verify that the new notebook
+   06_ml_mscs_mrt_batch_scoring_job requires no changes
+   to support the FULL_WRITE execution mode.
 
-3. Is the MERGE condition accountID + monthkey, ensuring
-   existing records are updated without creating duplicates?
+6. Run static checks and relevant non-writing tests.
+   Report the exact modified files and changes.
 
-4. Does the existing implementation preserve all other
-   historical months?
-
-5. Is the automatic OPTIMIZE-related post-MERGE verification
-   fix compatible with the proposed execution mode?
-
-6. Confirm that all existing owner-review, evidence,
-   population coverage, schema validation, destination
-   allowlist and DEV_PROVISIONAL safeguards remain intact.
-
-7. Provide the exact job parameter JSON required to perform
-   the same-month update against the existing provisional
-   destination.
-
-Inspect the actual source code and trace the execution flow.
-Do not assume that a mode is supported merely because it
-appears in the notebook.
-
-Do not modify any files.
-Do not retrain the model.
-Do not execute scoring.
-Do not perform database writes.
-Do not truncate, drop or recreate any table.
-
-Return your findings and recommended job parameters only.
+Do not modify the notebook cells.
+Do not change the model or retrain.
+Do not execute full scoring.
+Do not write to any database table.
+Do not create, truncate or drop any table.
+Do not perform unrelated refactoring.
