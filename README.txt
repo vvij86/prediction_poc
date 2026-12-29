@@ -1,29 +1,13 @@
-from pyspark.sql import functions as F
+Full-volume DEV batch scoring and provisional persistence succeeded. All visible data quality checks passed for 842,259 records for monthkey 202510.
 
-display(
-    df_output.groupBy("risk_band")
-    .agg(
-        F.count("*").alias("total_accounts"),
+Source table:
+mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput_provisional_dev
 
-        F.min("churn_probability")
-        .alias("min_probability"),
+Intended final table:
+mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput
 
-        F.max("churn_probability")
-        .alias("max_probability"),
+Review the existing persistence safeguards and verify the 3-month candidate model version, source population reconciliation and final output schema.
 
-        F.round(F.avg("churn_probability"), 4)
-        .alias("avg_probability"),
+Provide the next safe execution and validation cell to publish the existing predictions without rerunning model scoring, bypassing approval gates or overwriting existing data.
 
-        F.count(
-            F.when(
-                F.col("primary_churn_driver").isNull() |
-                (F.trim(F.col("primary_churn_driver")) == ""),
-                1
-            )
-        ).alias("missing_primary_drivers"),
-
-        F.count(
-            F.when(F.col("retention_category").isNull(), 1)
-        ).alias("null_retention_category")
-    )
-)
+Keep changes minimal. Do not rename files, refactor code or modify job configurations now.
