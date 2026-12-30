@@ -1,252 +1,432 @@
-Perform a strictly targeted runtime compatibility fix for the existing MRT automated feature preparation and batch scoring workflow.
+Proceed with Phase 2 of the existing Member Retention
+Analytics automated feature preparation and batch
+scoring implementation.
 
-Follow the existing .github/copilot-instructions.md.
-
-==================================================
-1. CONFIRMED LIVE DATABRICKS RUNTIME EVIDENCE
-==================================================
-
-Environment:
-- DEV Databricks workspace
-- Existing ML shared cluster
-- Databricks Runtime 18 LTS ML
-- Temporary two-task diagnostic job executed successfully
-
-Producer notebook executed:
-
-result = dbutils.jobs.taskValues.set(
-    key="diagnostic_status",
-    value="TEST_OK"
-)
-
-Actual runtime output:
-
-DBUtils type: DBUtils
-Return value: None
-Return type: NoneType
-DIAGNOSTIC COMPLETED
-
-Downstream consumer task received the value through:
-
-{{tasks.handoff_test.values.diagnostic_status}}
-
-The consumer retrieved the value using
-dbutils.widgets.get("diagnostic_status").
-
-Actual consumer output:
-
-Received task value: 'TEST_OK'
-TASK VALUE HANDOFF: PASS
-
-Both temporary job tasks succeeded.
-
-This proves that taskValues.set() can return None
-while successfully publishing the task value in
-our current Databricks runtime.
+Follow .github/copilot-instructions.md and all
+existing project conventions.
 
 ==================================================
-2. CURRENT FAILURE
+1. CONFIRMED RUNTIME PROGRESS
 ==================================================
 
-In the existing notebook:
+The existing Databricks job:
 
-06_ml_mscs_mrt_feature_batch_job.ipynb
+job_mscs_mrt_batch_scoring_3month_dev
 
-The publication loop currently contains:
+has successfully completed both:
 
-published = dbutils.jobs.taskValues.set(
-    key=key,
-    value=str(value)
-)
+- Integrated SMOKE_TEST
+- Integrated FULL_DRY_RUN
 
-if published is not True:
-    raise RuntimeError(...)
-
-This strict Boolean check incorrectly rejects the
-observed successful None-return behavior.
-
-The feature snapshot itself validated successfully:
-
-- feature_mode: REUSE
-- snapshot_mode: MANUAL
-- scoring_date: 2025-10-31
-- feature_delta_version: 31
-- source_layer: LANDING
-- row_count: 842259
-- distinct_account_count: 842259
-- base_population_count: 842259
-- candidate_feature_count: 92
-- duplicate_key_count: 0
-- null_key_count: 0
-- future_row_count: 0
-- snapshot_status: VALIDATED
-- scoring_eligible: true
-- feature_write_performed: false
-- PII decryption: SKIPPED - REUSE mode
-
-The failure occurs during task-value publication,
-after snapshot validation.
-
-==================================================
-3. REQUIRED TARGETED FIX
-==================================================
-
-Correct the producer publication loop to support
-the observed Databricks runtime behavior.
-
-Requirements:
-
-- Accept None as a supported return value.
-- Continue accepting explicit Boolean True.
-- Reject explicit Boolean False.
-- Reject unexpected return types or values.
-- Continue failing if set() raises an exception.
-- Continue rejecting missing or empty metadata.
-- Do not use truthiness checks such as:
-      if not published
-- Do not require an explicit True result.
-- Do not manufacture success values.
-
-Suggested logic:
-
-if published is not None and published is not True:
-    raise RuntimeError(
-        f"Unexpected task-value publication result for key: {key}"
-    )
-
-For None, log that the publication call completed
-without an exception and that downstream validation
-is required to confirm actual delivery.
-
-Do not describe None alone as proof of publication.
-
-Preserve the requirement that all eight metadata
-publication calls complete before Task 1 succeeds.
-
-==================================================
-4. PRESERVE EXISTING HANDOFF CONTRACT
-==================================================
-
-Producer task key:
+Task dependency:
 
 mrt_feature_preparation
+    -> mrt_batch_scoring
 
-Consumer task key:
+The native Databricks task-value handoff mechanism
+has been successfully verified at runtime.
 
-mrt_batch_scoring
+Historical snapshot:
 
-Existing metadata keys:
+- scoring_date: 2025-10-31
+- feature_delta_version: 31
+- feature_mode: REUSE
+- source_layer: LANDING
+- eligible accounts: 842259
+- candidate features: 92
+- model input features: 82
+- transformed model slots: 546
 
-- snapshot_status
-- scoring_date
-- feature_delta_version
-- feature_table
-- feature_source_layer
-- eligible_account_count
-- monthkey
-- run_id
+Full dry-run scoring results:
 
-Do not rename any existing keys or task parameters.
+- Model: XGBoost
+- Prediction horizon: 3 months
+- Classification threshold: 0.64
+- Scored accounts: 842259
+- Predicted churners: 68346
+- Predicted non-churners: 773913
+- Predicted churn rate: approximately 8.11%
 
-Preserve the consumer's existing dynamic-reference
-widget implementation.
+These aggregate prediction counts match the
+previous standalone full-population scoring run.
 
-Do not revert to direct taskValues.get() calls.
+No table writes were performed in this dry run.
 
-Continue validating all downstream received values.
-
-Missing, empty, unresolved, malformed or conflicting
-handoff metadata must block scoring.
-
-Do not introduce hardcoded fallback dates,
-Delta versions or snapshot metadata.
-
-Preserve standalone notebook behavior and the
-feature_task_handoff_required and
-feature_task_handoff_enabled controls.
+Do not disturb the validated workflow.
 
 ==================================================
-5. STRICT SCOPE RESTRICTIONS
+2. FINAL SOURCE STRATEGY
 ==================================================
 
-Do not modify:
+LANDING remains the existing source for:
 
-- Existing feature definitions
-- Base population business logic
-- Historical snapshot eligibility logic
-- Model artifacts or model selection
-- Model scoring algorithms
+- Historical feature engineering
+- Training
+- Retraining on historical tactical data
+- Ground truth generation
+- Historical model development and validation
+
+NORMALIZED is the intended source for:
+
+- Monthly operational feature generation
+- Automated batch scoring feature preparation
+
+Existing scoring must consume the validated
+persisted feature snapshot.
+
+Do not globally replace LANDING with NORMALIZED.
+
+Source schemas:
+
+LANDING:
+mer_wealth_dev.mer_wealth_landing_edge
+
+NORMALIZED:
+mer_wealth_dev.mer_wealth_normalized
+
+Existing feature destination:
+
+mer_wealth_dev.mer_wealth_mra_mlops.member_retention_features_v2
+
+Existing DEV provisional scoring output:
+
+mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput_provisional_dev
+
+==================================================
+3. IMPLEMENTATION SCOPE
+==================================================
+
+Create a dedicated, read-only Databricks notebook:
+
+ml_mscs_mrt_normalized_source_validation.ipynb
+
+Follow the existing notebook initialization and
+module import conventions.
+
+Reuse centralized source mappings already defined
+in the existing project.
+
+Do not duplicate business logic or create a
+second independent feature engineering pipeline.
+
+This notebook is for DEV validation only.
+
+Keep it separate from the existing automated job.
+Do not add it as a permanent scheduled task.
+
+==================================================
+4. SOURCE TABLE AND COLUMN VALIDATION
+==================================================
+
+Inspect the actual dependencies used by the
+consolidated 92-feature engineering pipeline.
+
+Identify every required LANDING source table,
+its corresponding NORMALIZED table and all
+columns actually consumed.
+
+Validate at runtime:
+
+- Table existence
+- Read access
+- Required columns
+- Column name differences
+- Data type compatibility
+- Account identifier mapping
+- Record grain
+- Nullability
+- Duplicate keys where uniqueness is expected
+- Historical date coverage
+- Required lookup and reference-table mappings
+- Audit column differences
+
+Do not assume identical table names or schemas.
+
+Do not invent source mappings.
+
+If a mapping is unknown, report NOT_VERIFIED.
+
+Pay particular attention to AccountEngagementWeb
+and any existing explicitly approved source
+exceptions.
+
+Do not silently fall back to LANDING when a
+NORMALIZED source is missing.
+
+==================================================
+5. LANDING VS NORMALIZED DATA PARITY
+==================================================
+
+Compare the relevant sources using equivalent
+business date windows and record grains.
+
+Validate:
+
+- Total and date-window-specific row counts
+- Distinct accounts
+- Required key coverage
+- Null counts
+- Duplicate counts
+- Historical coverage
+- Date distributions
+- Relevant aggregated amount distributions
+- Reference-table business value coverage
+
+For the proposed snapshot date, validate all
+lookback periods required by the existing feature
+definitions.
+
+Most features may require 12 months, while certain
+year-over-year contribution features require
+24 months.
+
+Derive exact windows from the existing code.
+
+Do not invent a new historical eligibility rule.
+
+Preserve:
+
+- fundJoinDate eligibility logic
+- exitDateRecorded logic
+- Existing as_of_date controls
+- Existing leakage-prevention rules
+
+Do not use AccountSummary.reportingDate for
+historical filtering or ordering.
+
+Make the comparison snapshot date configurable.
+
+Do not assume NORMALIZED contains sufficient
+historical coverage for 2025-10-31 merely because
+it reportedly contains 36 months of data.
+
+Report differences caused by historical retention,
+source refreshes or source transformation
+separately from actual mapping defects.
+
+Do not require equal raw row counts when source
+transformation legitimately changes record grain.
+
+==================================================
+6. PII DECRYPTION VALIDATION
+==================================================
+
+The platform team has resolved the previous
+decryption permission issue.
+
+An independent Databricks decryption test already
+executed successfully on:
+
+mer_wealth_dev.mer_wealth_normalized.mscs_mrt_account_money_inflow
+
+Encrypted column:
+
+inflowSourceDescription
+
+Previous observed before/after metrics:
+
+Total records: 18417692
+Non-null records: 17455517
+Null records: 962175
+Empty records: 0
+
+These aggregate counts matched before and after
+decryption.
+
+However, matching aggregate counts alone do not
+prove plaintext correctness or business parity.
+
+Reuse Sai's existing PII framework and the existing
+project decryption wrapper.
+
+Do not modify the PII framework.
+
+Validate:
+
+- Framework compatibility
+- Secret access under the intended job identity
+- Successful decryption execution
+- Row-count preservation
+- Record-grain preservation
+- Row-level null preservation
+- Unexpected nulls
+- Empty decrypted values
+- Decryption failures where measurable
+- Schema preservation
+- Unchanged non-target columns
+- Decryption correctness using approved known
+  test cases or synthetic round-trip tests where
+  supported by the existing framework
+- Compatibility with existing contribution
+  classification rules
+
+Where approved and a dependable matching record
+key exists, compare decrypted NORMALIZED values
+against equivalent LANDING plaintext records
+inside Spark.
+
+Expose aggregate results only.
+
+Validate that contribution categories and derived
+contribution features remain semantically
+compatible with the existing feature definitions.
+
+Never display or print:
+
+- Raw encrypted values
+- Raw decrypted values
+- Encryption keys
+- Secrets
+- Member identifiers
+- Account-level source records
+- Sensitive record-level comparison results
+
+Do not persist decrypted raw data.
+
+Do not create temporary or permanent tables
+containing decrypted PII.
+
+Use aggregate-only validation output and
+appropriately sanitized exceptions.
+
+If a validation cannot be performed reliably,
+report NOT_VERIFIED instead of assuming PASS.
+
+==================================================
+7. NORMALIZED GENERATION READINESS
+==================================================
+
+Inspect the existing readiness controls for:
+
+- NORMALIZED source mappings
+- Required column verification
+- NORMALIZED web-source readiness
+- PII business compatibility
+
+Do not set these flags to true automatically.
+
+Provide actual runtime evidence for each gate.
+
+Prepare recommendations specifying which flags
+may be enabled after successful validation and
+appropriate review.
+
+Do not enable GENERATE mode in the existing job.
+
+Do not create or migrate a snapshot registry.
+
+Do not invent a registry table name.
+
+Do not write or replace feature snapshots.
+
+==================================================
+8. NOTEBOOK STRUCTURE
+==================================================
+
+Organize the notebook into clearly separated
+sections:
+
+Cell 1:
+Configuration, imports and snapshot-date parameter.
+
+Cell 2:
+Required source table and column inventory.
+
+Cell 3:
+Schema and required-column compatibility.
+
+Cell 4:
+Historical coverage, record-grain and data parity.
+
+Cell 5:
+PII decryption safety and correctness checks.
+
+Cell 6:
+Contribution classification compatibility.
+
+Cell 7:
+Consolidated readiness summary and blockers.
+
+Use the existing project mapping and validation
+helpers wherever appropriate.
+
+Avoid unnecessary repeated full scans.
+
+Make expensive validation checks configurable
+and clearly distinguish sampled checks from
+full-population checks.
+
+Avoid caching raw decrypted PII.
+
+Use a bounded diagnostic mode and an explicit
+full-validation mode.
+
+The final readiness result must distinguish:
+
+PASS
+FAIL
+NOT_VERIFIED
+SKIPPED
+
+Sampled or skipped validation must not be
+reported as full-population approval.
+
+==================================================
+9. STRICT SAFETY AND SCOPE
+==================================================
+
+Do not modify the existing validated scoring
+and feature preparation workflow.
+
+Do not change:
+
+- Feature definitions
+- Feature count
 - Model input schema
-- Training or retraining pipelines
-- LANDING versus NORMALIZED source strategy
-- PII encryption/decryption framework
-- Normalized-source readiness gates
-- Feature table schema or destination
-- Snapshot registry logic
-- Scoring output schema or destination
+- Existing model artifacts
+- Training or retraining logic
+- Churn target definition
+- Existing source selection behavior
+- PII framework
+- Task-value handoff
+- Job task JSON parameters
+- Output persistence controls
 - Candidate SHAP controls
-- Persistence and write authorization controls
-- Existing job task parameter names or values
-
-Do not refactor unrelated modules.
-
-Modify only the feature preparation notebook,
-the directly relevant regression tests and,
-if necessary, the relevant README section.
-
-Do not modify the batch scoring notebook unless
-an actual directly related defect is identified.
-Report any such defect separately.
-
-==================================================
-6. REGRESSION TESTS
-==================================================
-
-Update the relevant existing tests to verify:
-
-1. None return is accepted.
-2. True return is accepted.
-3. False return blocks the feature task.
-4. Unexpected return values are rejected.
-5. Publication exceptions block the feature task.
-6. Missing metadata blocks publication.
-7. All eight metadata keys are submitted.
-8. Standalone behavior is preserved.
-9. Non-scoring-eligible snapshots cannot publish
-   scoring handoff metadata.
-10. Downstream missing or invalid metadata
-    continues to block scoring.
-11. Existing dry-run and write protections
-    remain unchanged.
-
-Run the existing local regression tests and
-Python/notebook syntax validation.
+- Existing readiness gate defaults
 
 Do not install packages.
 Do not execute Databricks jobs.
 Do not deploy files.
-Do not access secrets.
-Do not write or alter any Databricks tables.
+Do not access live secrets from Copilot.
+Do not create, modify or delete database tables.
+Do not enable data writes.
+Do not schedule jobs.
+
+Allow the notebook to be executed manually
+in DEV using existing approved access.
 
 ==================================================
-7. FINAL REPORT
+10. EXPECTED FINAL REPORT
 ==================================================
 
-Provide a concise report containing:
+Provide:
 
-- Confirmed cause of the latest runtime failure
-- Exact files modified
-- Before and after publication logic
-- Regression test results
-- Confirmation that existing task JSON
-  parameters remain unchanged
-- Confirmation that downstream handoff
-  validation is preserved
-- Files requiring synchronization to Databricks
+1. Files created or modified.
+2. Required source tables and feature dependencies.
+3. Existing source mappings reused.
+4. Notebook cell-by-cell execution instructions.
+5. Required cluster configuration.
+6. Configurable validation parameters.
+7. Expected aggregate-only validation outputs.
+8. Local syntax and regression test results.
+9. Remaining runtime prerequisites.
+10. Steps required after successful validation
+    to enable NORMALIZED feature generation.
 
-Do not claim that the integrated MRT workflow
-has passed until the actual Databricks job
-has been rerun successfully.
+Do not claim live schema validation, data parity
+or decryption correctness before the notebook
+is actually executed in Databricks.
 
-Implement only this targeted fix.
-Avoid unnecessary code changes.
+Implement the dedicated read-only validation
+notebook now, keeping all other pipeline changes
+to an absolute minimum.
