@@ -1,103 +1,102 @@
-import sys
+import mlflow
+import pandas as pd
+import numpy as np
 import subprocess
-import tempfile
-from pathlib import Path
-from importlib.metadata import version
-from packaging.version import Version
 
-# Confirm existing pip supports --python
-assert Version(version("pip")) >= Version("22.3"), \
-    "Existing pip version does not support --python"
-
-# Validate previous download
-assert len(packages) == 90
-assert not duplicates
-
-# Create fresh temporary directory
-test_dir = Path(
-    tempfile.mkdtemp(prefix="mrt_serving_319_")
+# Download registered model version 1
+registered_uri = (
+    f"models:/{REGISTERED_MODEL_NAME}/1"
 )
 
-# Save exact dependency versions
-requirements_file = test_dir / "requirements_locked.txt"
+model_dir = test_dir / "registered_model"
+model_dir.mkdir(exist_ok=True)
 
-requirements_file.write_text(
-    "\n".join(
-        f"{name}=={next(iter(versions))}"
-        for name, versions in sorted(packages.items())
-    ) + "\n"
+local_model_path = mlflow.artifacts.download_artifacts(
+    artifact_uri=registered_uri,
+    dst_path=str(model_dir)
 )
 
-# Create virtual environment WITHOUT ensurepip
-venv_dir = test_dir / "venv"
+print("Registered model downloaded successfully")
 
-subprocess.run(
-    [
-        sys.executable,
-        "-m",
-        "venv",
-        "--without-pip",
-        str(venv_dir)
-    ],
-    check=True
-)
+# Reuse our existing synthetic API test inputs
+test_input = pd.DataFrame(api_input).copy()
 
-venv_python = str(venv_dir / "bin" / "python")
+expected_probabilities = np.array([
+    row["expected_probability"]
+    for row in reference_results
+], dtype=float)
 
-print("Isolated environment creation: PASSED")
+assert test_input.shape == (8, 82)
+assert len(expected_probabilities) == len(test_input)
 
-# Use existing pip to manage only the new environment
-pip_command = [
-    sys.executable,
-    "-m",
-    "pip",
-    "--python",
-    venv_python
-]
+input_path = test_dir / "test_input.pkl"
+expected_path = test_dir / "expected_probabilities.npy"
 
-# Install previously downloaded dependencies
-subprocess.run(
-    pip_command + [
-        "install",
-        "--no-index",
-        "--find-links", str(dependency_dir),
-        "-r", str(requirements_file)
-    ],
-    check=True
-)
+test_input.to_pickle(input_path)
+np.save(expected_path, expected_probabilities)
 
-print("Dependency installation: PASSED")
-
-# Check for dependency conflicts
-subprocess.run(
-    pip_command + ["check"],
-    check=True
-)
-
-print("Dependency compatibility: PASSED")
-
-# Verify imports in the isolated Python environment
+# Test inside the isolated MLflow 3.19.0 environment
 subprocess.run(
     [
         venv_python,
         "-I",
         "-c",
         """
+import sys
 import mlflow
-import xgboost
-import pandas
-import numpy
-import cloudpickle
+import pandas as pd
+import numpy as np
 
-print("MLflow:", mlflow.__version__)
-print("XGBoost:", xgboost.__version__)
-print("Pandas:", pandas.__version__)
-print("NumPy:", numpy.__version__)
-print("Cloudpickle:", cloudpickle.__version__)
-print("Core imports: PASSED")
-"""
+model_path, input_path, expected_path = sys.argv[1:]
+
+print("Testing MLflow version:", mlflow.__version__)
+
+model = mlflow.pyfunc.load_model(model_path)
+
+print("Model reload: PASSED")
+
+inputs = pd.read_pickle(input_path)
+expected = np.load(expected_path)
+
+output = model.predict(inputs)
+
+actual = output["churn_probability"].to_numpy(dtype=float)
+predictions = output["churn_prediction"].to_numpy(dtype=int)
+
+expected_predictions = (expected >= 0.64).astype(int)
+
+comparison = pd.DataFrame({
+    "spark_probability": expected,
+    "python_probability": actual,
+    "absolute_difference": np.abs(expected - actual),
+    "churn_prediction": predictions
+})
+
+print(comparison.to_string(index=False))
+
+np.testing.assert_allclose(
+    actual,
+    expected,
+    rtol=0,
+    atol=1e-7
+)
+
+np.testing.assert_array_equal(
+    predictions,
+    expected_predictions
+)
+
+print("Maximum probability difference:",
+      np.max(np.abs(expected - actual)))
+
+print("Probability comparison: PASSED")
+print("Classification comparison: PASSED")
+
+print("MLFLOW 3.19.0 MODEL COMPATIBILITY: PASSED")
+""",
+        str(local_model_path),
+        str(input_path),
+        str(expected_path)
     ],
     check=True
 )
-
-print("\nISOLATED ENVIRONMENT VALIDATION: PASSED")
