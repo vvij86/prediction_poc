@@ -1,3 +1,18 @@
-Hi Sai, I tested your PII decryption framework against the normalized "mscs_mrt_account_money_inflow" table. The framework is getting invoked successfully, but I am getting a permission denied error while retrieving the encryption key from the "mer_dev_wealth_mscs_scope" secret scope.
+sample_rows = (
+    decrypted_df
+    .select(COLUMN_NAME)
+    .limit(20)
+    .collect()
+)
 
-Could you please confirm whether I need to raise an access request for this or if there is an existing approved mechanism to access the secret?
+non_null_count = sum(
+    1 for row in sample_rows
+    if row[COLUMN_NAME] is not None
+)
+
+print("Sample records:", len(sample_rows))
+print("Non-null results:", non_null_count)
+
+assert non_null_count > 0, "No non-null results"
+
+print("Decryption execution completed")
