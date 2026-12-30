@@ -16,6 +16,11 @@ print("Import successful")
 
 
 decrypted_df = decrypt_table(
+# Make the notebook's Spark session available
+# to Sai's decryption function
+decrypt_table.__globals__["spark"] = spark
+
+decrypted_df = decrypt_table(
     source_table_name=SOURCE_TABLE,
     columns_to_decrypt=[
         COLUMN_NAME
@@ -30,7 +35,6 @@ decrypted_df = decrypt_table(
 )
 
 print("Decryption DataFrame created successfully")
-
 
 
 
