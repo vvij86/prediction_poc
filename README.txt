@@ -1,14 +1,12 @@
 import mlflow
 
-# Use Unity Catalog model registry
 mlflow.set_registry_uri("databricks-uc")
 
 REGISTERED_MODEL_NAME = (
-    "mer_wealth_dev.mlops."
+    "mer_wealth_dev.mer_wealth_mra_mlops."
     "ml_mscs_mrt_xgboost_3m_serving_candidate"
 )
 
-# Register the newly packaged serving model
 registered_model = mlflow.register_model(
     model_uri=SERVING_MODEL_URI,
     name=REGISTERED_MODEL_NAME,
