@@ -1,46 +1,41 @@
-from pyspark.sql import functions as F
+{
+  "feature_mode": "REUSE",
+  "snapshot_mode": "MANUAL",
+  "scoring_date": "2025-10-31",
+  "feature_delta_version": "31",
+  "feature_table": "mer_wealth_dev.mer_wealth_mra_mlops.member_retention_features_v2",
+  "snapshot_registry_table": "",
+  "business_timezone": "Australia/Sydney",
+  "source_layer": "LANDING",
+  "pii_decryption_enabled": "false",
+  "feature_write_enabled": "false",
+  "replace_existing_snapshot": "false"
+}
 
-source_df = spark.table(SOURCE_TABLE)
 
-def get_column_metrics(df):
-    return df.agg(
-        F.count("*").alias("total_records"),
 
-        F.count(
-            F.col(COLUMN_NAME)
-        ).alias("non_null_records"),
 
-        F.count(
-            F.when(
-                F.col(COLUMN_NAME).isNull(), 1
-            )
-        ).alias("null_records"),
 
-        F.count(
-            F.when(
-                F.trim(F.col(COLUMN_NAME)) == "", 1
-            )
-        ).alias("empty_records")
-    )
+{
+  "environment": "DEV",
+  "execution_mode": "SMOKE_TEST",
+  "snapshot_mode": "MANUAL",
+  "scoring_date": "{{tasks.mrt_feature_preparation.values.scoring_date}}",
+  "feature_delta_version": "{{tasks.mrt_feature_preparation.values.feature_delta_version}}",
+  "input_mode": "FEATURE_TABLE",
+  "source_layer": "BRONZE",
+  "feature_task_handoff_enabled": "true",
+  "candidate_shap_enabled": "false",
+  "smoke_limit": "1000",
+  "output_catalog": "mer_wealth_dev",
+  "output_schema": "mer_wealth_mra_mlops",
+  "output_table": "mlchurnoutput_provisional_dev",
+  "persistence_mode": "DRY_RUN",
+  "persistence_scope": "DEV_PROVISIONAL",
+  "write_enabled": "false",
+  "business_timezone": "Australia/Sydney"
+}
 
-before_df = (
-    get_column_metrics(source_df)
-    .withColumn("stage", F.lit("BEFORE_DECRYPTION"))
-)
 
-after_df = (
-    get_column_metrics(decrypted_df)
-    .withColumn("stage", F.lit("AFTER_DECRYPTION"))
-)
 
-comparison_df = before_df.unionByName(after_df)
 
-display(
-    comparison_df.select(
-        "stage",
-        "total_records",
-        "non_null_records",
-        "null_records",
-        "empty_records"
-    )
-)
