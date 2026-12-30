@@ -1,5 +1,49 @@
-Hi Sai, I received access to the Normalized schema and compared the row counts with the Landing schema. Out of 9 source tables, 7 have significant differences in record counts.
+from pii_framework import decrypt_table
+from pyspark.sql import functions as F
 
-Could you please confirm whether these differences are expected due to data cleansing, deduplication or any business filtering applied in the Normalized layer?
+SOURCE_TABLE = (
+    "mer_wealth_dev.mer_wealth_normalized."
+    "mscs_mrt_account_money_inflow"
+)
 
-Since our existing ML model was trained using Landing data, I wanted to clarify this before switching the automated feature engineering and batch scoring pipeline to the Normalized schema.
+COLUMN_NAME = "inflowSourceDescription"
+
+print("Import successful")
+
+
+
+
+
+
+decrypted_df = decrypt_table(
+    source_table_name=SOURCE_TABLE,
+    columns_to_decrypt=[
+        COLUMN_NAME
+    ],
+    secret_scope="mer_dev_wealth_mscs_scope",
+    secret_key_name="key_mongo_sql_pass",
+    key_encoding="passphrase-sha256",
+    input_format="base64",
+    select_columns=[
+        COLUMN_NAME
+    ]
+)
+
+print("Decryption DataFrame created successfully")
+
+
+
+
+
+
+
+display(
+    decrypted_df
+    .filter(F.col(COLUMN_NAME).isNotNull())
+    .select(COLUMN_NAME)
+    .limit(20)
+)
+
+
+
+
