@@ -1,13 +1,10 @@
-print("TASK VALUE DIAGNOSTIC")
+dbutils.widgets.text("diagnostic_status", "")
 
-print("DBUtils type:", type(dbutils).__name__)
+received = dbutils.widgets.get("diagnostic_status")
 
-result = dbutils.jobs.taskValues.set(
-    key="diagnostic_status",
-    value="TEST_OK"
-)
+print("Received task value:", repr(received))
 
-print("Return value:", repr(result))
-print("Return type:", type(result).__name__)
+if received != "TEST_OK":
+    raise RuntimeError("Task-value handoff failed")
 
-print("DIAGNOSTIC COMPLETED")
+print("TASK VALUE HANDOFF: PASS")
