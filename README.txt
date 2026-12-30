@@ -1,13 +1,9 @@
-import json
+Hi, just wanted to clarify the API input requirements for LangSmith testing. The model serving API accepts 82 input features and returns the churn probability and churn prediction. Account ID, Member ID and As-of Date are excluded as they are identifiers and not model input features.
 
-sample_payload = {
-    "dataframe_split": json.loads(
-        test_input.iloc[[0]].to_json(
-            orient="split",
-            index=False,
-            double_precision=15
-        )
-    )
-}
+You can retain these identifiers in your test dataset for tracking and mapping predictions.
 
-print(json.dumps(sample_payload, indent=2))
+
+
+
+
+Sai, I managed to work around the dependency issue by identifying compatible library versions from Artifactory one by one, resolving their dependent packages, and explicitly pinning all 90 dependencies in the requirements.txt file. It was quite time-consuming, but the dependency compatibility and model prediction validations have passed. I'm currently completing the final API validation and planning to hand it over to QA by EOD.
