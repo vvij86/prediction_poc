@@ -1,102 +1,85 @@
 import mlflow
-import pandas as pd
-import numpy as np
-import subprocess
+import shutil
+import tempfile
+from pathlib import Path
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
-# Download registered model version 1
-registered_uri = (
-    f"models:/{REGISTERED_MODEL_NAME}/1"
+# Create a separate copy of the existing validated model
+candidate_dir = Path(
+    tempfile.mkdtemp(prefix="mrt_serving_v2_")
+) / "model"
+
+shutil.copytree(local_model_path, candidate_dir)
+
+# Use the exact 90 successfully validated dependencies
+locked_requirements = [
+    line.strip()
+    for line in requirements_file.read_text().splitlines()
+    if line.strip()
+]
+
+assert len(locked_requirements) == 90
+
+# Update requirements.txt and conda.yaml
+mlflow.models.update_model_requirements(
+    model_uri=str(candidate_dir),
+    operation="add",
+    requirement_list=locked_requirements
 )
 
-model_dir = test_dir / "registered_model"
-model_dir.mkdir(exist_ok=True)
+# Verify the saved dependency configuration
+saved_requirements = (
+    candidate_dir / "requirements.txt"
+).read_text().splitlines()
 
-local_model_path = mlflow.artifacts.download_artifacts(
-    artifact_uri=registered_uri,
-    dst_path=str(model_dir)
+def requirement_map(lines):
+    result = {}
+    for line in lines:
+        line = line.strip()
+        if line and not line.startswith("#"):
+            req = Requirement(line)
+            result[canonicalize_name(req.name)] = str(req.specifier)
+    return result
+
+assert (
+    requirement_map(saved_requirements)
+    == requirement_map(locked_requirements)
+), "Dependency configuration mismatch"
+
+assert (candidate_dir / "MLmodel").read_bytes() == (
+    Path(local_model_path) / "MLmodel"
+).read_bytes(), "Model metadata unexpectedly changed"
+
+print("Model artifact copy: PASSED")
+print("Dependency configuration: PASSED")
+print("Total pinned dependencies:", len(locked_requirements))
+
+# Register a new version under the existing model name
+mlflow.set_registry_uri("databricks-uc")
+
+registered_v2 = mlflow.register_model(
+    model_uri=str(candidate_dir),
+    name=REGISTERED_MODEL_NAME,
+    await_registration_for=300,
+    tags={
+        "source_model_version": "1",
+        "source_serving_run_id": str(SERVING_RUN_ID),
+        "serving_mlflow_version": "3.19.0",
+        "prediction_parity": "passed_8_synthetic_cases",
+        "classification_threshold": "0.64",
+        "retrained": "false"
+    }
 )
 
-print("Registered model downloaded successfully")
+NEW_MODEL_VERSION = registered_v2.version
 
-# Reuse our existing synthetic API test inputs
-test_input = pd.DataFrame(api_input).copy()
+print("\nMODEL REGISTRATION COMPLETED")
+print("Model name:", registered_v2.name)
+print("New version:", NEW_MODEL_VERSION)
+print("Status:", registered_v2.status)
 
-expected_probabilities = np.array([
-    row["expected_probability"]
-    for row in reference_results
-], dtype=float)
-
-assert test_input.shape == (8, 82)
-assert len(expected_probabilities) == len(test_input)
-
-input_path = test_dir / "test_input.pkl"
-expected_path = test_dir / "expected_probabilities.npy"
-
-test_input.to_pickle(input_path)
-np.save(expected_path, expected_probabilities)
-
-# Test inside the isolated MLflow 3.19.0 environment
-subprocess.run(
-    [
-        venv_python,
-        "-I",
-        "-c",
-        """
-import sys
-import mlflow
-import pandas as pd
-import numpy as np
-
-model_path, input_path, expected_path = sys.argv[1:]
-
-print("Testing MLflow version:", mlflow.__version__)
-
-model = mlflow.pyfunc.load_model(model_path)
-
-print("Model reload: PASSED")
-
-inputs = pd.read_pickle(input_path)
-expected = np.load(expected_path)
-
-output = model.predict(inputs)
-
-actual = output["churn_probability"].to_numpy(dtype=float)
-predictions = output["churn_prediction"].to_numpy(dtype=int)
-
-expected_predictions = (expected >= 0.64).astype(int)
-
-comparison = pd.DataFrame({
-    "spark_probability": expected,
-    "python_probability": actual,
-    "absolute_difference": np.abs(expected - actual),
-    "churn_prediction": predictions
-})
-
-print(comparison.to_string(index=False))
-
-np.testing.assert_allclose(
-    actual,
-    expected,
-    rtol=0,
-    atol=1e-7
-)
-
-np.testing.assert_array_equal(
-    predictions,
-    expected_predictions
-)
-
-print("Maximum probability difference:",
-      np.max(np.abs(expected - actual)))
-
-print("Probability comparison: PASSED")
-print("Classification comparison: PASSED")
-
-print("MLFLOW 3.19.0 MODEL COMPATIBILITY: PASSED")
-""",
-        str(local_model_path),
-        str(input_path),
-        str(expected_path)
-    ],
-    check=True
+print(
+    "Registered URI:",
+    f"models:/{REGISTERED_MODEL_NAME}/{NEW_MODEL_VERSION}"
 )
