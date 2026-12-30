@@ -1,60 +1,32 @@
-import json
+feature_contract = contracts["dev_feature_contract.json"]
+scoring_contract = contracts["dev_scoring_contract.json"]
 
-ARTIFACT_PATH = "xgb_temporal_cv_3m_dev_pipeline"
-MODEL_URI = f"runs:/{RUN_ID}/{ARTIFACT_PATH}"
+print("Feature summary:")
+print("Total features:", len(feature_contract["raw_features"]))
+print("Numeric features:", len(feature_contract["numeric_features"]))
+print("Categorical features:", len(feature_contract["categorical_features"]))
 
-print("Model URI:", MODEL_URI)
+print("\nSelected threshold:")
+print(scoring_contract["threshold"])
 
-# Inspect saved pipeline contents
-print("\nPipeline artifacts:")
+print("\nSample feature schema:")
+for item in feature_contract["feature_schema"][:10]:
+    print(item)
 
-pipeline_artifacts = client.list_artifacts(
+print("\nSpark pipeline contents:")
+
+spark_model_path = f"{ARTIFACT_PATH}/sparkml"
+
+for artifact in client.list_artifacts(
     RUN_ID,
-    ARTIFACT_PATH
-)
-
-for artifact in pipeline_artifacts:
+    spark_model_path
+):
     print(artifact.path)
 
-# Inspect existing model metadata
-print("\nModel metadata:")
+print("\nSaved pipeline stages:")
 
-try:
-    model_info = mlflow.models.get_model_info(MODEL_URI)
-
-    print("Model flavors:", list(model_info.flavors))
-    print("Existing signature:", model_info.signature)
-
-except Exception as e:
-    print("Metadata inspection failed:", type(e).__name__)
-    print(str(e))
-
-# Read existing feature and scoring contracts
-contracts = {}
-
-for file_name in [
-    "dev_feature_contract.json",
-    "dev_scoring_contract.json",
-    "dev_candidate_metadata.json"
-]:
-    local_path = client.download_artifacts(
-        RUN_ID,
-        file_name
-    )
-
-    with open(local_path, "r") as file:
-        contracts[file_name] = json.load(file)
-
-    print(f"\n{file_name}:")
-
-    contract = contracts[file_name]
-
-    if isinstance(contract, dict):
-        for key, value in contract.items():
-            print(key, ":", type(value).__name__)
-
-            if "threshold" in key.lower():
-                if isinstance(value, (int, float)):
-                    print("Threshold value:", value)
-    else:
-        print("Contract type:", type(contract).__name__)
+for artifact in client.list_artifacts(
+    RUN_ID,
+    f"{spark_model_path}/stages"
+):
+    print(artifact.path)
