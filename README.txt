@@ -1,85 +1,80 @@
-import mlflow
-import shutil
-import tempfile
-from pathlib import Path
-from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
+import json
+import time
+import pandas as pd
+import numpy as np
+from mlflow.deployments import get_deploy_client
 
-# Create a separate copy of the existing validated model
-candidate_dir = Path(
-    tempfile.mkdtemp(prefix="mrt_serving_v2_")
-) / "model"
+ENDPOINT_NAME = "mscs-mrt-xgboost-3m-dev-candidate"
 
-shutil.copytree(local_model_path, candidate_dir)
+# Use our existing synthetic test data
+payload = {
+    "dataframe_split": json.loads(
+        test_input.to_json(
+            orient="split",
+            index=False,
+            double_precision=15
+        )
+    )
+}
 
-# Use the exact 90 successfully validated dependencies
-locked_requirements = [
-    line.strip()
-    for line in requirements_file.read_text().splitlines()
-    if line.strip()
-]
+# Connect to the actual serving endpoint
+deploy_client = get_deploy_client("databricks")
 
-assert len(locked_requirements) == 90
+start_time = time.perf_counter()
 
-# Update requirements.txt and conda.yaml
-mlflow.models.update_model_requirements(
-    model_uri=str(candidate_dir),
-    operation="add",
-    requirement_list=locked_requirements
+response = deploy_client.predict(
+    endpoint=ENDPOINT_NAME,
+    inputs=payload
 )
 
-# Verify the saved dependency configuration
-saved_requirements = (
-    candidate_dir / "requirements.txt"
-).read_text().splitlines()
+elapsed_time = time.perf_counter() - start_time
 
-def requirement_map(lines):
-    result = {}
-    for line in lines:
-        line = line.strip()
-        if line and not line.startswith("#"):
-            req = Requirement(line)
-            result[canonicalize_name(req.name)] = str(req.specifier)
-    return result
+print("API request: SUCCESS")
+print("Response time (seconds):", round(elapsed_time, 3))
 
-assert (
-    requirement_map(saved_requirements)
-    == requirement_map(locked_requirements)
-), "Dependency configuration mismatch"
+# Convert response into a dataframe
+endpoint_output = pd.DataFrame(response["predictions"])
 
-assert (candidate_dir / "MLmodel").read_bytes() == (
-    Path(local_model_path) / "MLmodel"
-).read_bytes(), "Model metadata unexpectedly changed"
+actual_probabilities = endpoint_output[
+    "churn_probability"
+].to_numpy(dtype=float)
 
-print("Model artifact copy: PASSED")
-print("Dependency configuration: PASSED")
-print("Total pinned dependencies:", len(locked_requirements))
+actual_predictions = endpoint_output[
+    "churn_prediction"
+].to_numpy(dtype=int)
 
-# Register a new version under the existing model name
-mlflow.set_registry_uri("databricks-uc")
+expected_predictions = (
+    expected_probabilities >= 0.64
+).astype(int)
 
-registered_v2 = mlflow.register_model(
-    model_uri=str(candidate_dir),
-    name=REGISTERED_MODEL_NAME,
-    await_registration_for=300,
-    tags={
-        "source_model_version": "1",
-        "source_serving_run_id": str(SERVING_RUN_ID),
-        "serving_mlflow_version": "3.19.0",
-        "prediction_parity": "passed_8_synthetic_cases",
-        "classification_threshold": "0.64",
-        "retrained": "false"
-    }
+comparison = pd.DataFrame({
+    "test_case": range(len(expected_probabilities)),
+    "spark_probability": expected_probabilities,
+    "api_probability": actual_probabilities,
+    "api_prediction": actual_predictions,
+    "absolute_difference": np.abs(
+        expected_probabilities - actual_probabilities
+    )
+})
+
+display(comparison)
+
+# Validate probability and classification parity
+np.testing.assert_allclose(
+    actual_probabilities,
+    expected_probabilities,
+    rtol=0,
+    atol=1e-7
 )
 
-NEW_MODEL_VERSION = registered_v2.version
-
-print("\nMODEL REGISTRATION COMPLETED")
-print("Model name:", registered_v2.name)
-print("New version:", NEW_MODEL_VERSION)
-print("Status:", registered_v2.status)
-
-print(
-    "Registered URI:",
-    f"models:/{REGISTERED_MODEL_NAME}/{NEW_MODEL_VERSION}"
+np.testing.assert_array_equal(
+    actual_predictions,
+    expected_predictions
 )
+
+print("Maximum probability difference:",
+      comparison["absolute_difference"].max())
+
+print("Probability comparison: PASSED")
+print("Classification comparison: PASSED")
+print("\nREST API END-TO-END TEST: PASSED")
