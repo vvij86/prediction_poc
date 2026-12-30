@@ -1,25 +1,15 @@
-from pii_framework import decrypt_table
-from pyspark.sql import functions as F
+import importlib
 
-SOURCE_TABLE = (
-    "mer_wealth_dev.mer_wealth_normalized."
-    "mscs_mrt_account_money_inflow"
-)
+# Initialize Databricks runtime objects
+for module_name in [
+    "pii_framework.pii_decryption",
+    "pii_framework.pii_get_encryption_key"
+]:
+    module = importlib.import_module(module_name)
+    module.spark = spark
+    module.dbutils = dbutils
 
-COLUMN_NAME = "inflowSourceDescription"
-
-print("Import successful")
-
-
-
-
-
-
-decrypted_df = decrypt_table(
-# Make the notebook's Spark session available
-# to Sai's decryption function
-decrypt_table.__globals__["spark"] = spark
-
+# Execute decryption
 decrypted_df = decrypt_table(
     source_table_name=SOURCE_TABLE,
     columns_to_decrypt=[
@@ -35,19 +25,3 @@ decrypted_df = decrypt_table(
 )
 
 print("Decryption DataFrame created successfully")
-
-
-
-
-
-
-display(
-    decrypted_df
-    .filter(F.col(COLUMN_NAME).isNotNull())
-    .select(COLUMN_NAME)
-    .limit(20)
-)
-
-
-
-
