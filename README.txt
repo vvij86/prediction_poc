@@ -1,22 +1,4 @@
 {
-  "feature_mode": "REUSE",
-  "snapshot_mode": "MANUAL",
-  "scoring_date": "2025-10-31",
-  "feature_delta_version": "31",
-  "feature_table": "mer_wealth_dev.mer_wealth_mra_mlops.member_retention_features_v2",
-  "snapshot_registry_table": "",
-  "business_timezone": "Australia/Sydney",
-  "source_layer": "LANDING",
-  "pii_decryption_enabled": "false",
-  "feature_write_enabled": "false",
-  "replace_existing_snapshot": "false"
-}
-
-
-
-
-
-{
   "environment": "DEV",
   "execution_mode": "SMOKE_TEST",
   "snapshot_mode": "MANUAL",
@@ -35,7 +17,3 @@
   "write_enabled": "false",
   "business_timezone": "Australia/Sydney"
 }
-
-
-
-
