@@ -1,32 +1,40 @@
-feature_contract = contracts["dev_feature_contract.json"]
-scoring_contract = contracts["dev_scoring_contract.json"]
+import json
+import mlflow
+import mlflow.spark
+import xgboost
 
-print("Feature summary:")
-print("Total features:", len(feature_contract["raw_features"]))
-print("Numeric features:", len(feature_contract["numeric_features"]))
-print("Categorical features:", len(feature_contract["categorical_features"]))
+print("MLflow version:", mlflow.__version__)
+print("XGBoost version:", xgboost.__version__)
+print("Spark version:", spark.version)
 
-print("\nSelected threshold:")
-print(scoring_contract["threshold"])
+# Load existing trained pipeline
+fitted_pipeline = mlflow.spark.load_model(MODEL_URI)
 
-print("\nSample feature schema:")
-for item in feature_contract["feature_schema"][:10]:
-    print(item)
+print("\nPipeline loaded successfully")
 
-print("\nSpark pipeline contents:")
+# Inspect fitted stages
+for i, stage in enumerate(fitted_pipeline.stages):
+    print(i, type(stage).__name__)
 
-spark_model_path = f"{ARTIFACT_PATH}/sparkml"
+# Get the existing trained XGBoost model
+xgb_stage = fitted_pipeline.stages[-1]
 
-for artifact in client.list_artifacts(
-    RUN_ID,
-    spark_model_path
-):
-    print(artifact.path)
+assert hasattr(xgb_stage, "get_booster"), (
+    "Expected fitted XGBoost model not found"
+)
 
-print("\nSaved pipeline stages:")
+# Extract the trained booster
+booster = xgb_stage.get_booster()
 
-for artifact in client.list_artifacts(
-    RUN_ID,
-    f"{spark_model_path}/stages"
-):
-    print(artifact.path)
+print("\nBooster extracted successfully")
+print("Booster input features:", booster.num_features())
+print("Best iteration:", booster.attr("best_iteration"))
+
+booster_config = json.loads(booster.save_config())
+
+print(
+    "Objective:",
+    booster_config["learner"]["objective"]["name"]
+)
+
+print("\nExisting trained model verified")
