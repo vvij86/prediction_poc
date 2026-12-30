@@ -1,72 +1,29 @@
-Perform a final read-only integration and regression review
-of all current uncommitted Phase 1 changes, including the
-automated feature generation pipeline, normalized source
-configuration and PII decryption integration.
+Hi Team,
 
-Do not modify any files during this review.
+As part of the Member Retention Analytics project, we require access to the Databricks secret scope to implement and validate PII decryption in our automated ML feature engineering pipeline.
 
-Verify the following:
+Currently, we are encountering a "PERMISSION_DENIED" error due to missing "secrets-scopes.secrets/get" permission.
 
-1. Sai's pii_framework files remain unchanged.
+Access Required:
 
-2. pii_decryption_enabled defaults to false and is
-   propagated correctly from the feature job notebook
-   through configuration and execution.
+- Secret Scope: mer_dev_wealth_mscs_scope
+- Permission: READ
+- Databricks Group: mer_wealth_mscs_ds_dev
 
-3. REUSE mode works without PII framework initialization
-   or secret access, regardless of the decryption flag.
+Project Details:
 
-4. GENERATE mode decrypts only inflowSourceDescription
-   from mscs_mrt_account_money_inflow when enabled.
+- Project Name: Member Retention Analytics
+- App Short Key: MSECDP
+- Planview Code: 1013599
+- Workspace: Mercer Wealth Europe DEV (EU/UK)
+- Workspace ID: 3997133087712069
+- Environment: DEV
 
-5. Existing contribution feature engineering actually
-   consumes the decrypted DataFrame without re-reading
-   the original encrypted column.
+Business Justification:
 
-6. Decryption failures, permission failures and mandatory
-   validation failures prevent feature persistence,
-   snapshot publication and downstream scoring.
+This access is required to securely retrieve the decryption secret and validate the PII decryption functionality as part of the automated ML feature engineering and batch scoring process.
 
-7. Raw decrypted values and secret values are not exposed
-   in logs, notebook outputs or persistent tables.
+Kindly grant the required READ permission to the above group, subject to applicable security approvals.
 
-8. Normalized source mappings are centralized, while
-   existing historical and legacy source mappings remain
-   compatible.
-
-9. Existing feature definitions, base population rules,
-   temporal rules and model input schema are unchanged.
-
-10. The existing persistent feature table remains:
-
-    mer_wealth_dev.mer_wealth_mra_mlops.member_retention_features_v2
-
-11. Existing standalone batch scoring and the previously
-    successful FULL_DRY_RUN and FULL_WRITE execution
-    paths remain compatible.
-
-12. The feature task publishes the correct validated
-    scoring date and pinned Delta version to the scoring
-    task.
-
-13. Feature preview mode cannot publish an uncommitted
-    snapshot for downstream scoring.
-
-14. All existing write authorization and provisional
-    output destination restrictions remain intact.
-
-15. No unverified normalized source mapping or PII
-    validation safety gate has been bypassed.
-
-Provide:
-
-- PASS / FAIL / NOT VERIFIED against each item.
-- Any critical regression or implementation defects.
-- Exact file and line references for identified issues.
-- Remaining Databricks runtime prerequisites.
-- Exact parameters for the first MANUAL + REUSE smoke test.
-
-Keep the report concise.
-
-Do not modify files, install dependencies, deploy, access
-secrets, execute Databricks jobs or write any tables.
+Thanks,
+Vijay Vignesh
