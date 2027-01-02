@@ -1,2 +1,9 @@
-%sql
-SELECT current_user() AS execution_identity;
+print(
+    "PII enabled:",
+    dbutils.widgets.get("pii_validation_enabled")
+)
+
+print(
+    "Expected identity:",
+    dbutils.widgets.get("expected_run_as_identity")
+)
