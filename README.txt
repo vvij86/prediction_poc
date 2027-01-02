@@ -1,40 +1,41 @@
-%sql
-WITH f AS (
-    SELECT
-        TRY_CAST(account_id AS INT) AS accountID,
-        TRY_CAST(fund_id AS INT) AS fundID,
-        TRY_CAST(member_id AS INT) AS membernumber
-    FROM mer_wealth_dev.mer_wealth_mra_mlops.member_retention_features_v2
-    VERSION AS OF 31
-    WHERE as_of_date = DATE '2025-10-31'
-),
-d AS (
-    SELECT
-        accountID,
-        fundID,
-        membernumber,
-        model_version
-    FROM mer_wealth_dev.mer_wealth_mra_mlops.mlchurnoutput_provisional_dev
-    WHERE monthkey = 202510
-)
-SELECT
-    COUNT_IF(f.accountID IS NULL) AS target_only,
-    COUNT_IF(d.accountID IS NULL) AS snapshot_only,
-    COUNT_IF(
-        f.accountID IS NOT NULL
-        AND d.accountID IS NOT NULL
-        AND NOT (
-            f.fundID <=> d.fundID
-            AND f.membernumber <=> d.membernumber
-        )
-    ) AS identity_conflicts,
-    COUNT_IF(
-        d.accountID IS NOT NULL
-        AND NOT (
-            d.model_version <=>
-            'dev_candidate_1f2d5675c7ed478ca55cbdb5eff4f790'
-        )
-    ) AS model_version_conflicts
-FROM f
-FULL OUTER JOIN d
-    ON f.accountID = d.accountID;
+Follow the existing .github/copilot-instructions.md.
+
+The destination mlchurnoutput_provisional_dev is an existing
+DEV/QA table created and previously populated by our project.
+
+Delta history confirms:
+- Current destination version: 5
+- Last MERGE: 2026-12-29
+- Same batch scoring job:
+  job_mscs_mrt_batch_scoring_3month_dev
+
+All latest pre-load validations passed:
+- Total accounts: 842259
+- Duplicate keys: 0
+- Target-only accounts: 0
+- Snapshot-only accounts: 0
+- Identity conflicts: 0
+- Model-version conflicts: 0
+
+All planned technical runtime validations are complete.
+
+Review the provisional DEV evidence requirements and distinguish
+actual organizational approval requirements from safeguards
+introduced within our application.
+
+Reuse existing FRS confirmations, project ownership records,
+previous successful MERGE evidence and completed validation evidence
+where genuinely applicable.
+
+Check whether existing project authorization covers this DEV/QA
+rerun and whether the current job identity retains write access.
+
+Identify only any genuinely missing mandatory authorization.
+Do not fabricate approvals or bypass required controls.
+
+Prepare the existing evidence JSON for the authorized DEV rerun.
+
+Do not introduce new requirements, repeat completed tests,
+redesign the pipeline or execute database writes.
+
+Provide the minimum remaining steps to execute APPLY immediately.
