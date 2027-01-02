@@ -1,53 +1,51 @@
 Follow the existing .github/copilot-instructions.md.
 
-The updated Databricks FULL_DRY_RUN has completed.
+Implement the remaining mapping safety defect fix identified in your previous response.
 
-Actual runtime results:
-- Eligible accounts: 842259
-- Scored accounts: 842259
-- Candidate output rows: 842259
-- Candidate validation passed
-- Candidate schema issues: 0
-- Predicted churn: 68346
-- Predicted non-churn: 773913
-- Primary SHAP driver non-null count: 842259
-- Scoring date: 2025-10-31
-- Monthkey: 202510
-- Feature Delta version: 31
-- Full-population coverage validation: passed
-- Destination exists: true
-- Planned updates: 842259
-- Planned inserts: 0
-- Identity conflicts: 0
-- Model-version conflicts: 0
-- Write performed: false
+Requirements:
 
-Persistence readiness still reports ready_for_apply=false.
+1. Ensure missing or unresolved nullable source mappings are included in unverified_fields and block APPLY.
 
-The candidate output validation passed, but the reference-output diagnostic continues to report unresolved mappings and the overall status is scoring_passed_output_blocked.
+2. Distinguish unresolved_null caused by missing source mappings from legitimate NULL values produced by valid mappings.
 
-Review the current implementation and:
+3. Preserve legitimate NULL FUM values for the 290801 accounts without scoring-month valuations.
 
-1. Update README with the above successful runtime evidence.
+4. Preserve legitimate NULL additional churn driver values where applicable.
 
-2. Identify the exact remaining blockers for an authorized DEV_PROVISIONAL APPLY execution.
+5. Inspect the actual candidate assembly and field provenance validation used by the APPLY path.
 
-3. Reconcile the successful candidate-output validation with the unresolved reference-output mapping diagnostics.
+6. Add focused regression tests covering:
+   - Missing nullable source column.
+   - Unresolved source mapping.
+   - Legitimate mapped NULL.
+   - Valid FUM NULL.
+   - Valid additional churn driver NULL.
+   - APPLY rejection for unresolved mappings.
+   - Dry-run write protection.
 
-4. Distinguish actual implementation defects from business approval and authorization requirements.
+7. Generate a draft owner-evidence JSON template using the existing evidence contract.
 
-5. Reuse all previously confirmed FRS requirements, user decisions and completed runtime evidence. Do not request repeated confirmation for already confirmed requirements.
+   Include the actual validated runtime evidence and previously confirmed FRS decisions wherever supported.
 
-6. Identify the exact owner-supplied evidence fields and outstanding confirmations required for DEV persistence, with examples.
+   Leave genuine outstanding owner approval references clearly marked as pending.
 
-7. Provide the exact Task 1 and Task 2 JSON parameters for the first authorized DEV APPLY execution, clearly identifying any values that cannot yet be supplied.
+   Do not fabricate approvals or mark the draft as approved.
 
-8. Model-version conflicts are zero. Keep model-version replacement disabled unless subsequently required and authorized.
+8. Update README with the defect resolution, test results and remaining authorization requirements.
 
-9. Do not weaken persistence safeguards or fabricate approval evidence.
+Do not change the model, features, SHAP logic, FUM calculation, output schema, destination table, MERGE grain or existing job structure.
 
-Do not retrain, rebuild features, change SHAP, enable normalized sources, install packages, rename files, or execute any database writes.
+Do not weaken existing persistence authorization controls.
 
-Do not recommend another full dry run unless a specific remaining technical change requires it.
+Do not execute any database writes.
 
-Provide a concise remaining-blocker table and the shortest path to completing the DEV output table load.
+Run focused local tests using available dependencies.
+
+Report:
+- Exact files changed.
+- Tests passed and failed.
+- Whether the APPLY mapping safety defect is resolved.
+- Minimum targeted Databricks validation required.
+- Exact remaining owner evidence requirements.
+
+Proceed with the code fix now. Do not provide another investigation-only response.
