@@ -7,18 +7,11 @@ SELECT
 
     COUNT(
         CASE
-            WHEN requestDate <= DATE '2025-10-31'
-            THEN 1
-        END
-    ) AS records_until_snapshot,
-
-    COUNT(
-        CASE
             WHEN requestDate BETWEEN
                 DATE '2024-11-01' AND DATE '2025-10-31'
             THEN 1
         END
-    ) AS records_in_12_month_window,
+    ) AS records_for_historical_validation,
 
     COUNT(
         CASE
@@ -28,5 +21,5 @@ SELECT
         END
     ) AS records_in_2026
 
-FROM mer_wealth_dev.mer_wealth_normalized
-     .mscs_mrt_account_engagement_web;
+FROM mer_wealth_dev.mer_wealth_landing_edge
+     .accountengagementweb_ML_test;
