@@ -5,7 +5,9 @@ WITH source_data AS (
         'LANDING' AS source_layer,
         accountID,
         fundId,
-        sequenceNo
+        sequenceNo,
+        inflowDateReceived,
+        inflowAmount
     FROM mer_wealth_dev.mer_wealth_landing_edge
         .mscs_mrt_account_money_inflow
     WHERE inflowDateReceived BETWEEN
@@ -18,7 +20,9 @@ WITH source_data AS (
         'NORMALIZED' AS source_layer,
         accountID,
         fundId,
-        sequenceNo
+        sequenceNo,
+        inflowDateReceived,
+        inflowAmount
     FROM mer_wealth_dev.mer_wealth_normalized
         .mscs_mrt_account_money_inflow
     WHERE inflowDateReceived BETWEEN
@@ -30,6 +34,8 @@ key_counts AS (
         accountID,
         fundId,
         sequenceNo,
+        inflowDateReceived,
+        inflowAmount,
         COUNT_IF(source_layer = 'LANDING')
             AS landing_count,
         COUNT_IF(source_layer = 'NORMALIZED')
@@ -38,7 +44,9 @@ key_counts AS (
     GROUP BY
         accountID,
         fundId,
-        sequenceNo
+        sequenceNo,
+        inflowDateReceived,
+        inflowAmount
 )
 SELECT
     SUM(landing_count) AS landing_rows,
@@ -46,25 +54,15 @@ SELECT
 
     COUNT_IF(
         landing_count > 1
-    ) AS landing_duplicate_key_groups,
+    ) AS landing_duplicate_groups,
 
     COUNT_IF(
         normalized_count > 1
-    ) AS normalized_duplicate_key_groups,
+    ) AS normalized_duplicate_groups,
 
-    SUM(
-        CASE WHEN accountID IS NULL
-               OR fundId IS NULL
-               OR sequenceNo IS NULL
-             THEN landing_count ELSE 0 END
-    ) AS landing_null_key_rows,
-
-    SUM(
-        CASE WHEN accountID IS NULL
-               OR fundId IS NULL
-               OR sequenceNo IS NULL
-             THEN normalized_count ELSE 0 END
-    ) AS normalized_null_key_rows,
+    COUNT_IF(
+        landing_count <> normalized_count
+    ) AS mismatched_groups,
 
     COUNT_IF(
         landing_count > 0 AND normalized_count = 0
@@ -75,11 +73,11 @@ SELECT
     ) AS normalized_only_keys,
 
     COUNT_IF(
-        landing_count = 1
-        AND normalized_count = 1
-        AND accountID IS NOT NULL
-        AND fundId IS NOT NULL
-        AND sequenceNo IS NOT NULL
-    ) AS one_to_one_non_null_keys
+        landing_count = 1 AND normalized_count = 1
+    ) AS one_to_one_keys,
+
+    MAX(landing_count) AS max_landing_multiplicity,
+
+    MAX(normalized_count) AS max_normalized_multiplicity
 
 FROM key_counts;
