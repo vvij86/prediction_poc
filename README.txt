@@ -5,16 +5,12 @@ WITH source_data AS (
         'LANDING' AS source_layer,
         accountID,
         fundId,
-        inflowDateReceived,
-        inflowAmount,
-        inflowDescription,
-        inflowInternalTransferFlag,
-        inflowRolloverType,
-        inflowTakeonTransferFlag
+        sequenceNo
     FROM mer_wealth_dev.mer_wealth_landing_edge
         .mscs_mrt_account_money_inflow
     WHERE inflowDateReceived BETWEEN
         DATE '2023-11-01' AND DATE '2025-10-31'
+      AND inflowAmount <> 0
 
     UNION ALL
 
@@ -22,27 +18,18 @@ WITH source_data AS (
         'NORMALIZED' AS source_layer,
         accountID,
         fundId,
-        inflowDateReceived,
-        inflowAmount,
-        inflowDescription,
-        inflowInternalTransferFlag,
-        inflowRolloverType,
-        inflowTakeonTransferFlag
+        sequenceNo
     FROM mer_wealth_dev.mer_wealth_normalized
         .mscs_mrt_account_money_inflow
     WHERE inflowDateReceived BETWEEN
         DATE '2023-11-01' AND DATE '2025-10-31'
+      AND inflowAmount <> 0
 ),
-comparison AS (
+key_counts AS (
     SELECT
         accountID,
         fundId,
-        inflowDateReceived,
-        inflowAmount,
-        inflowDescription,
-        inflowInternalTransferFlag,
-        inflowRolloverType,
-        inflowTakeonTransferFlag,
+        sequenceNo,
         COUNT_IF(source_layer = 'LANDING')
             AS landing_count,
         COUNT_IF(source_layer = 'NORMALIZED')
@@ -51,36 +38,48 @@ comparison AS (
     GROUP BY
         accountID,
         fundId,
-        inflowDateReceived,
-        inflowAmount,
-        inflowDescription,
-        inflowInternalTransferFlag,
-        inflowRolloverType,
-        inflowTakeonTransferFlag
+        sequenceNo
 )
 SELECT
-    CASE
-        WHEN inflowAmount IS NULL THEN 'NULL_AMOUNT'
-        WHEN inflowAmount = 0 THEN 'ZERO_AMOUNT'
-        ELSE 'NON_ZERO_AMOUNT'
-    END AS amount_category,
-
     SUM(landing_count) AS landing_rows,
-
     SUM(normalized_count) AS normalized_rows,
 
     COUNT_IF(
-        landing_count <> normalized_count
-    ) AS mismatched_groups,
+        landing_count > 1
+    ) AS landing_duplicate_key_groups,
+
+    COUNT_IF(
+        normalized_count > 1
+    ) AS normalized_duplicate_key_groups,
 
     SUM(
-        GREATEST(landing_count - normalized_count, 0)
-    ) AS excess_landing_rows,
+        CASE WHEN accountID IS NULL
+               OR fundId IS NULL
+               OR sequenceNo IS NULL
+             THEN landing_count ELSE 0 END
+    ) AS landing_null_key_rows,
 
     SUM(
-        GREATEST(normalized_count - landing_count, 0)
-    ) AS excess_normalized_rows
+        CASE WHEN accountID IS NULL
+               OR fundId IS NULL
+               OR sequenceNo IS NULL
+             THEN normalized_count ELSE 0 END
+    ) AS normalized_null_key_rows,
 
-FROM comparison
-GROUP BY 1
-ORDER BY 1;
+    COUNT_IF(
+        landing_count > 0 AND normalized_count = 0
+    ) AS landing_only_keys,
+
+    COUNT_IF(
+        normalized_count > 0 AND landing_count = 0
+    ) AS normalized_only_keys,
+
+    COUNT_IF(
+        landing_count = 1
+        AND normalized_count = 1
+        AND accountID IS NOT NULL
+        AND fundId IS NOT NULL
+        AND sequenceNo IS NOT NULL
+    ) AS one_to_one_non_null_keys
+
+FROM key_counts;
